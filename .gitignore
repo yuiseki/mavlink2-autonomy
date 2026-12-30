@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+dist/
+.env
+*.onnx
+*.pt
+*.mp4
+*.h264
+*.jsonl
+*.tlog
+/recordings/

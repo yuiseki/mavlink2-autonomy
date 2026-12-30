@@ -1,0 +1,33 @@
+[project]
+name = "mavlink2-autonomy"
+version = "0.1.0"
+description = "Sees people in the live picture of a drone and steers after one of them, over MAVLink 2. Tried with a DJI Mini 4 Pro only"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2",
+    "opencv-python-headless>=4.12",
+    "pymavlink>=2.4.50",
+]
+
+[project.scripts]
+mavlink2-autonomy = "mavlink2_autonomy.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "av>=14",
+    "dji-mini4pro-mavlink2",
+]
+
+[tool.uv.sources]
+dji-mini4pro-mavlink2 = { git = "https://github.com/yuiseki/dji-mini4pro-mavlink2" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

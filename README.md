@@ -47,7 +47,7 @@ Nothing here knows DJI's SDK.
 - **It does not avoid obstacles.** Fly it where there are none.
 - It does not search. When the person is gone, it ends.
 - **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
-- It holds no position. Standing still means a velocity of zero, and in PX4's small simulator that was a drift of 4 m in 11 s. ArduPilot's moved 2 cm.
+- It holds no position. Standing still means a velocity of zero, and PX4's small simulator, whose estimates are off, really went 4 m in 11 s with that. ArduPilot's moved 2 cm.
 
 It ends, with the aircraft hovering and the sticks given back, when: a hand is up, the person is gone, somebody touches the remote controller, the aircraft says nothing for a second, the model fails, or the time is up. It never begins again by itself. Without a fresh picture it stands still.
 

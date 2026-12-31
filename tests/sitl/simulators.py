@@ -59,6 +59,7 @@ class Pilot:
         self.mode = self.armed = self.landed = None
         self.north = self.east = self.up = self.yaw = self.speed = math.nan
         self.ahead = self.aside = 0.0  # m gone along the nose and to its right, wherever it pointed at the time
+        self.wanted = []  # (forward, right) in m/s as the vehicle itself understood what it was asked for, where it tells
         self.texts, self.acks, self.running, self.sticks = [], {}, True, None
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -92,6 +93,9 @@ class Pilot:
                     n, e, a = q.x - self.north, q.y - self.east, math.radians(self.yaw)
                     self.ahead, self.aside = self.ahead + n * math.cos(a) + e * math.sin(a), self.aside + e * math.cos(a) - n * math.sin(a)
                 self.north, self.east, self.up, self.speed = q.x, q.y, -q.z, math.hypot(q.vx, q.vy)
+            elif kind == "POSITION_TARGET_LOCAL_NED" and math.isfinite(self.yaw):
+                a = math.radians(self.yaw)
+                self.wanted.append((q.vx * math.cos(a) + q.vy * math.sin(a), q.vy * math.cos(a) - q.vx * math.sin(a)))
             elif kind == "ATTITUDE":
                 self.yaw = math.degrees(q.yaw)
             elif kind == "EXTENDED_SYS_STATE":
@@ -121,7 +125,7 @@ class Pilot:
 class ArduPilot:
     name, HOLD, LAND, STEERED = "ArduPilot", 5, 9, 4  # Loiter, Land, Guided
     ALONE = 4  # when the program is silent: still Guided, standing still
-    calm, wander = 0.2, 0.5  # m/s and m in some seconds, of its own when it stands still
+    calm, steady = 0.2, True  # m/s when it stands still
 
     def __init__(self):
         docker("build", "-q", "-t", ARDUPILOT_IMAGE, ROOT / "sitl/ardupilot")
@@ -175,10 +179,10 @@ class ArduPilot:
 class PX4:
     name, HOLD, LAND, STEERED = "PX4", px4(4, 3), px4(4, 6), px4(6)
     ALONE = px4(4, 5)  # Return
-    # Its small simulator does not stand still, the same way every time. In PX4's own Hold it went at up to 0.7 m/s. Told to go at 0 m/s it
-    # really went 4 m in 11 s (by the simulator's own truth, HIL_STATE_QUATERNION on port 19410), and believed in a heading up to
-    # 25 degrees wrong. No wind, no other load, and two versions before did the same. 2026-12-31. How exactly we steer is for ArduPilot to show.
-    calm, wander = 0.5, 7
+    # Its small simulator believes in a heading up to 25 degrees and a speed up to 0.4 m/s wrong, by its own truth (HIL_STATE_QUATERNION on
+    # port 19410), without wind, in PX4's own Hold too, and in two versions before. Told to go at 0 m/s it really went 4 m in 11 s. 2026-12-31.
+    # So where it gets to says little about us. What it understood does: that was right to 0.1 m/s.
+    calm, steady = 0.5, False
 
     def __init__(self):
         # Its ports are fixed: 14550 for the person, 14540 for a program. On a Mac or Windows the container has to be told where we are.

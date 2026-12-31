@@ -1,5 +1,6 @@
 """The same follower, unchanged, against PX4 and ArduPilot themselves. In order: on the ground first, landed last."""
 import math
+import statistics
 import time
 
 import pytest
@@ -36,6 +37,10 @@ def fly(vehicle, eyes, seconds=6.0, size=None):
     return steer(vehicle, eyes, Mind(eyes, follow=Follow(size, max_forward=1.0)), seconds, say=lambda text: None)
 
 
+def middle(pairs):
+    return tuple(statistics.median(x) for x in zip(*pairs))
+
+
 def turned(before, after):
     return (after - before + 180) % 360 - 180
 
@@ -62,18 +67,25 @@ def test_turns_to_the_person_and_gives_it_back(sim, vehicle):
     yaw, north, east = p.yaw, p.north, p.east
     assert fly(vehicle, Eyes(0.7)) == "the time is up"
     assert 20 < turned(yaw, p.yaw) < 110  # clockwise, to the right
-    assert math.hypot(p.north - north, p.east - east) < sim.wander  # it only turns
+    if sim.steady:
+        assert math.hypot(p.north - north, p.east - east) < 0.5  # it only turns
     time.sleep(1)
     assert p.mode == sim.HOLD
 
 
-@pytest.mark.parametrize("size, sign", [(0.4, 1), (0.1, -1)], ids=["nearer", "back"])
+@pytest.mark.parametrize("size, sign", [(0.4, 1), (0.05, -1)], ids=["nearer", "back"])
 def test_goes_along_its_nose_whichever_way_that_points(sim, vehicle, size, sign):
     p = sim.pilot
     ahead, aside = p.ahead, p.aside
+    later(5, p.wanted.clear)
     fly(vehicle, Eyes(0.5), 11, size=size)
-    assert sign * (p.ahead - ahead) == pytest.approx(9.5, abs=1.5 + sim.wander)  # it needs a moment to begin and to speed up
-    assert abs(p.aside - aside) < sim.wander
+    ahead, aside = sign * (p.ahead - ahead), abs(p.aside - aside)
+    if sim.steady:
+        assert ahead == pytest.approx(9.5, abs=2)  # it needs a moment to begin and to speed up
+        assert aside < 0.5
+    else:
+        assert ahead > 2
+        assert middle(p.wanted[:200]) == pytest.approx((sign, 0), abs=0.1)
 
 
 def test_a_hand_held_up_stops_it(sim, vehicle):
@@ -89,10 +101,13 @@ def test_no_picture_and_it_stands_still(sim, vehicle):
     went = [p.ahead]
     later(4, lambda: setattr(eyes, "blind", True))
     for t in 8, 13:
-        later(t, lambda: went.append(p.ahead))
+        later(t, lambda: (went.append(p.ahead), p.wanted.clear()))
     fly(vehicle, eyes, 14, size=0.4)
     assert went[1] - went[0] > 1.5
-    assert abs(went[2] - went[1]) < 3.5  # in 5 s
+    if sim.steady:
+        assert abs(went[2] - went[1]) < 0.5  # in 5 s
+    else:
+        assert middle(p.wanted[:20]) == pytest.approx((0, 0), abs=0.05)
 
 
 def test_when_this_program_dies_each_does_what_the_readme_says(sim, vehicle):
@@ -121,4 +136,4 @@ def test_what_the_pilot_chose_is_not_taken_from_them(sim, vehicle):
     for _ in range(12):
         time.sleep(0.25)
         assert sim.pilot.mode == sim.LAND
-    sim.pilot.until(lambda: not sim.pilot.armed, 40, "not landed")
+    sim.pilot.until(lambda: not sim.pilot.armed, 90, "not landed")

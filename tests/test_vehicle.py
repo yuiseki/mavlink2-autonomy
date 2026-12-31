@@ -18,7 +18,7 @@ class Slow(Vehicle):
         self.landed, self.mode, self.before, self.steering = m.MAV_LANDED_STATE_IN_AIR, OFFBOARD, HOLD, True
         self.at, self.acks, self.texts, self.sent, self.moved = {"mode": time.monotonic()}, {}, [], [], []
         self.plan = []
-        self.around, self.last = None, (math.inf,) * 72
+        self.reset()
 
     def tell(self, after_s, mode):
         self.plan.append((time.monotonic() + after_s, mode))
@@ -84,12 +84,17 @@ def test_asked_for_and_then_the_pilot_lands(slow):
     assert len(slow.sent) == 1  # nothing after that
 
 
+def told_message(cm):
+    return told(Slow(), cm).around
+
+
 def told(slow, cm, age=0.0, keep=False, **change):
     """OBSTACLE_DISTANCE with `cm` by direction, free elsewhere."""
     distances = [1201] * 72
     for a, d in cm.items():
         distances[a // 5] = d
-    slow.lookout, slow.went = False, 0.0
+    slow.lookout, slow.stood = False, None
+    slow.orders.clear()
     if not keep:
         slow.last = (math.inf,) * 72
     q = m.MAVLink_obstacle_distance_message(0, 4, distances, 5, 0, 1200, 0, 0, m.MAV_FRAME_BODY_FRD)
@@ -122,6 +127,23 @@ def test_it_can_always_still_stop(slow, d):
     v = told(slow, {0: round(d * 100)}).room(1, 0)[0] + SPEED_ERR
     assert v * REACT_S + v * v / (2 * BRAKE) == pytest.approx(d - DISTANCE_ERR_M - STOP_M, abs=1e-6)
     assert told(slow, {0: 230}).room(1, 0)[0] == 0  # nothing is left for the errors
+
+
+def test_what_it_was_asked_before_is_still_to_come(slow):
+    """At 0.5 m/s for a second, and then a wall: there is less room than for one that stands still."""
+    told(slow, {0: 285})
+    standing = slow.room(1, 0)[0]
+    now = time.monotonic()
+    slow.orders.extend((now - 1 + n / 15, 0.5) for n in range(16))
+    assert slow.coming() == pytest.approx(0.5 + SPEED_ERR * REACT_S, abs=0.03)
+    assert slow.room(1, 0)[0] < standing
+
+
+def test_after_a_stop_it_does_not_creep_on(slow):
+    assert told(slow, {0: 230}).room(1, 0)[0] == 0
+    for d, goes in (250, False), (259, False), (261, True), (245, True):
+        slow.see_around(told_message({0: d}))
+        assert (slow.room(1, 0)[0] > 0) == goes, d
 
 
 def test_news_that_stop_do_not_take_away_what_was_there(slow):
@@ -183,11 +205,14 @@ def test_touching_is_near_and_unknown_is_not_free(slow):
 
 def test_a_distance_that_stays_the_same_while_it_moves_is_not_believed(slow):
     """Nothing in the message tells a wall that stays from news that stopped (recoverable_iff_determines). Moving towards it does."""
-    told(slow, {0: 400}).went = 0.4
+    told(slow, {0: 399})
+    told(slow, {0: 400}).way += 0.4
     assert slow.room(1, 0)[0] > 0
-    slow.went = 0.6
+    slow.way += 0.2
     assert slow.room(1, 0)[0] == 0
-    told(slow, {}).went = 50  # nothing in sight is the same all the way, and stays allowed
+    slow.see_around(told(slow, {0: 400, 180: 500}, keep=True).around)  # what is behind it is no news of what is ahead
+    assert slow.room(1, 0)[0] == 0
+    told(slow, {}).way += 50  # nothing in sight is the same all the way, and stays allowed
     assert slow.room(1, 0)[0] == math.inf
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 
 from pymavlink import mavutil
@@ -26,7 +27,8 @@ CORRIDOR, BESIDE_M = 45.0, 1.0  # in its way: within so many degrees of where it
 SPEED_ERR = 0.1  # m/s faster than it was asked to go: the most of 87 moments of 2026-12-30, at up to 0.5 m/s in hardly any wind
 DISTANCE_ERR_M = 0.2  # a guess
 NEAR_M = STOP_M + DISTANCE_ERR_M + (MAX_SPEED + SPEED_ERR) * REACT_S + (MAX_SPEED + SPEED_ERR) ** 2 / (2 * BRAKE)  # from here on it goes slower
-STUCK_M = 0.5  # after so much way a distance to something must have changed
+STUCK_M, STRAIGHT = 0.5, 15.0  # after so much way the distance to something within so many degrees of straight ahead must have changed
+AGAIN_M = 0.3  # so much farther away it has to be before it moves again after a stop
 
 
 COPTERS = {m.MAV_TYPE_QUADROTOR, m.MAV_TYPE_TRICOPTER, m.MAV_TYPE_HEXAROTOR, m.MAV_TYPE_OCTOROTOR, m.MAV_TYPE_DODECAROTOR, m.MAV_TYPE_DECAROTOR}
@@ -54,11 +56,14 @@ KINDS = {
 }
 
 
-def able_to_stop(d: float) -> float:
-    """m/s at most, with something `d` metres away. No limit from where it is none for MAX_SPEED."""
+def able_to_stop(d: float, coming: float = 0.0) -> float:
+    """m/s at most, with something `d` metres away and `coming` metres still to go from what was asked for already. No limit from
+    where it is none for MAX_SPEED."""
     if d >= NEAR_M:
         return math.inf
-    return max(0.0, BRAKE * (math.sqrt(REACT_S ** 2 + 2 * max(0.0, d - DISTANCE_ERR_M - STOP_M) / BRAKE) - REACT_S) - SPEED_ERR)
+    left = max(0.0, d - DISTANCE_ERR_M - STOP_M)
+    steady = BRAKE * (math.sqrt(REACT_S ** 2 + 2 * left / BRAKE) - REACT_S)
+    return max(0.0, min(steady, math.sqrt(2 * BRAKE * max(0.0, left - coming))) - SPEED_ERR)
 
 
 class Ended(Exception):
@@ -69,10 +74,8 @@ class Vehicle:
     def __init__(self, connect="udpin:127.0.0.1:14550", wait_s=10.0, simulator=False, lookout=False):
         """simulator: the caller knows that nothing real is at the other end. lookout: where the vehicle's sensors see nothing
         because they are off, a person looks instead. What they do see stops it all the same."""
-        self.lookout, self.around, self.blocked = lookout, None, None
-        self.went, self.sent_at = 0.0, -math.inf  # m asked for since the distances changed
-        self.last = (math.inf,) * 72  # m, by direction: what was there when that was last known
-        self.tilt = None  # of the camera, degrees above the horizon
+        self.lookout = lookout
+        self.reset()
         self.link = mavutil.mavlink_connection(connect, source_system=245, source_component=m.MAV_COMP_ID_ONBOARD_COMPUTER, dialect="development")
         self.lock = threading.Lock()  # one writer at a time
         self.simulator, self.system, self.component, self.autopilot, self.type = simulator, None, None, None, None
@@ -95,6 +98,15 @@ class Vehicle:
             for message, hz in (m.MAVLINK_MSG_ID_CURRENT_MODE, 10), (m.MAVLINK_MSG_ID_HEARTBEAT, 10), (m.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 5):
                 self._send(m.MAV_CMD_SET_MESSAGE_INTERVAL, message, 1e6 / hz)
             time.sleep(0.5)
+
+    def reset(self):
+        """Nothing known of what is around, nothing asked for yet."""
+        self.around, self.blocked = None, None
+        self.orders = deque()  # (when, m/s along the ground) of what was asked for lately
+        self.way, self.changed = 0.0, (0.0,) * 72  # m asked for in all, and how much it was when each distance was last a new one
+        self.stood = None  # how near it was when it had to stop
+        self.last = (math.inf,) * 72  # m, by direction: what was there when that was last known
+        self.tilt = None  # of the camera, degrees above the horizon
 
     def close(self):
         self.running = False
@@ -182,25 +194,34 @@ class Vehicle:
 
     def see_around(self, q):
         """Not knowing, or not seeing as far, does not take away what was there. Only seeing that it is gone does."""
-        if self.around is None or list(q.distances) != list(self.around.distances):
-            self.went = 0.0
+        old = [None] * 72 if self.around is None else self.around.distances
+        self.changed = tuple(was if a == b else self.way for a, b, was in zip(q.distances, old, self.changed))
         reach = q.max_distance / 100
         self.last = tuple(d / 100 if d <= q.max_distance else was if d == 0xFFFF or was > reach else math.inf for d, was in zip(q.distances, self.last))
         self.around = q
+
+    def coming(self) -> float:
+        """How far it still goes at most because of what it was asked for in the last REACT_S."""
+        now, far, until = time.monotonic(), 0.0, time.monotonic()
+        for at, speed in reversed(self.orders):
+            far += speed * max(0.0, until - max(at, now - REACT_S))
+            until = at
+        return far + SPEED_ERR * REACT_S
 
     def room(self, forward, right) -> tuple[float, str | None]:
         """How fast it may go that way, and why not faster. A vehicle that never told a distance has no such sensors, as far as we know.
 
         In the way is what is nearly ahead, and what it would brush against. The speed is the greatest at which it still comes to rest
         STOP_M before it, with both errors against it: d - DISTANCE_ERR_M - STOP_M = v REACT_S + v^2 / (2 BRAKE) for v + SPEED_ERR
-        (stop_safe_iff and kick_limit_iff in LeanControlTheory). Whoever knows less never goes faster.
+        (stop_safe_iff and kick_limit_iff in LeanControlTheory). While it slows down, what it was told REACT_S ago was more than v, so
+        that is taken as it was. Whoever knows less never goes faster.
         """
         q = self.around
         if q is None or not (forward or right):
             return math.inf, None
         there, step, reach = math.degrees(math.atan2(right, forward)), q.increment_f or q.increment, q.max_distance / 100
         fresh = time.monotonic() - self.at["OBSTACLE_DISTANCE"] <= AROUND_OLD_S
-        near, blind = math.inf, not (fresh and step and q.frame == m.MAV_FRAME_BODY_FRD)
+        near, stuck, blind = math.inf, False, not (fresh and step and q.frame == m.MAV_FRAME_BODY_FRD)
         if not blind:
             ahead = 0
             for i, d in enumerate(q.distances):
@@ -210,10 +231,16 @@ class Vehicle:
                     blind |= d == 0xFFFF
                 if d <= q.max_distance and (off <= CORRIDOR or off < 90 and d / 100 * math.sin(math.radians(off)) <= BESIDE_M):
                     near = min(near, d / 100)
+                    stuck |= (off <= STRAIGHT and d / 100 < NEAR_M) and self.way - self.changed[i] > STUCK_M
+            stuck |= near < math.inf and self.way - max(self.changed) > STUCK_M
             blind |= ahead * abs(step) < 2 * CORRIDOR
-        if (limit := able_to_stop(near)) == 0:
+        coming = self.coming()
+        if (limit := able_to_stop(near, coming)) == 0 or self.stood is not None and near < self.stood + AGAIN_M:
+            self.stood = near if self.stood is None else self.stood
             return 0.0, f"something is {near:.1f} m away"
-        if near < math.inf and self.went > STUCK_M:
+        if not blind:
+            self.stood = None
+        if stuck:
             return 0.0, "the distances stay the same though it moves"
         if blind or reach < NEAR_M:
             # Which way it was then says little about now, so any direction counts.
@@ -221,8 +248,8 @@ class Vehicle:
                 return 0.0, f"something was {was:.1f} m away, and nobody saw it go"
             if blind and not self.lookout:
                 return 0.0, "its sensors do not see that way"
-            if not self.lookout and able_to_stop(reach) < limit:
-                return able_to_stop(reach), f"its sensors see no farther than {reach:.1f} m"
+            if not self.lookout and able_to_stop(reach, coming) < limit:
+                return able_to_stop(reach, coming), f"its sensors see no farther than {reach:.1f} m"
         return limit, None if near == math.inf else f"something is {near:.1f} m away"
 
     def velocity(self, forward, right, up, turn):
@@ -239,8 +266,10 @@ class Vehicle:
         self.blocked = why if limit == 0 else None
         slower = min(1.0, limit / level) if level else 1.0
         now = time.monotonic()
-        self.went += level * slower * min(now - self.sent_at, 0.4)
-        self.sent_at = now
+        self.way += self.orders[-1][1] * min(now - self.orders[-1][0], 0.4) if self.orders else 0.0
+        self.orders.append((now, level * slower))
+        while len(self.orders) > 1 and self.orders[1][0] < now - REACT_S:
+            self.orders.popleft()
         with self.lock:
             self.link.mav.set_position_target_local_ned_send(0, self.system, self.component, m.MAV_FRAME_BODY_NED, VELOCITY_ONLY,
                                                              0, 0, 0, forward * k * slower, right * k * slower, -up * k, 0, 0, 0, 0, math.radians(turn))
@@ -276,8 +305,8 @@ class Vehicle:
         while self.mode != self.kind.steered:
             now, answer = time.monotonic(), self.acks.get(ask[0])
             if now - began > timeout_s or answer not in (None, m.MAV_RESULT_ACCEPTED, m.MAV_RESULT_IN_PROGRESS):
-                self.give_back()
-                raise Ended(f"no control: {self.last_words}")
+                back = self.give_back()
+                raise Ended(f"no control: {self.last_words}" + ("" if back else ". NOT given back for certain. Use the remote controller"))
             if self.mode not in self.kind.hovers or self.landed != m.MAV_LANDED_STATE_IN_AIR:
                 self.steering = False  # not ours to give back
                 raise Ended("the pilot or the aircraft did something else")

@@ -1,6 +1,7 @@
 """The same follower, unchanged, against PX4 and ArduPilot themselves. In order: on the ground first, landed last."""
 import math
 import statistics
+import threading
 import time
 
 import pytest
@@ -10,6 +11,7 @@ from mavlink2_autonomy.pilot import Mind, steer
 from mavlink2_autonomy.vehicle import Ended, Vehicle, m
 from simulators import PX4, ArduPilot
 from stand_in import UP, Eyes, later
+from world import SLACK_S, Relay, case, goes
 
 pytestmark = pytest.mark.sitl
 
@@ -45,7 +47,8 @@ def turned(before, after):
     return (after - before + 180) % 360 - 180
 
 
-def test_on_the_ground_it_is_left_alone(sim):
+@case("F01")
+def test_on_the_ground_it_is_left_alone(sim, case):
     v = Vehicle(sim.connect, simulator=True)
     try:
         with pytest.raises(Ended, match="not in the air"):
@@ -110,7 +113,129 @@ def test_no_picture_and_it_stands_still(sim, vehicle):
         assert middle(p.wanted[:20]) == pytest.approx((0, 0), abs=0.05)
 
 
-def test_when_this_program_dies_each_does_what_the_readme_says(sim, vehicle):
+class Trip:
+    """A flight in a thread of its own, after A was followed for 2 s, with a link that can lose either direction."""
+
+    def __init__(self, sim, vehicle, seconds=60):
+        self.sim, self.vehicle, self.relay, self.eyes, self.said, self.why = sim, vehicle, Relay(vehicle), Eyes(0.5), [], None
+
+        def run():
+            self.why = steer(vehicle, self.eyes, Mind(self.eyes, 0.4), seconds, say=self.said.append)
+        self.thread = threading.Thread(target=run, daemon=True)
+        self.thread.start()
+        end = time.monotonic() + 10
+        while not any(v[1] > 0 for v in self.relay.velocities()):
+            assert time.monotonic() < end, (self.why, self.said)
+            time.sleep(0.02)
+        time.sleep(2)
+        self.zero = time.monotonic()
+
+    def sleep_until(self, t):
+        time.sleep(max(0.0, self.zero + t - time.monotonic()))
+
+    def end(self, within):
+        self.thread.join(within)
+        assert not self.thread.is_alive(), "it goes on"
+        return self.why
+
+    def velocities(self, since, until=math.inf):
+        return self.relay.velocities(self.zero + since, self.zero + until)
+
+    def stays_ended(self, seconds=5):
+        self.thread.join(0)
+        after = time.monotonic()
+        time.sleep(seconds)
+        assert not self.relay.velocities(after) and not self.relay.commands(after)
+        steered = [c for c in self.relay.commands() if c[1] == m.MAV_CMD_DO_SET_MODE and self.vehicle._ask(True)[1:] == c[2][:len(self.vehicle._ask(True)) - 1]]
+        assert len(steered) == 1, "it took it again"
+
+    def last(self, *kinds):
+        return max(t for t, k, _ in self.relay.came if k in kinds)
+
+
+@case("V03")
+def test_three_seconds_without_pictures_end_it(sim, vehicle, case):
+    trip = Trip(sim, vehicle)
+    trip.eyes.blind = True
+    trip.sleep_until(3)
+    assert trip.thread.is_alive() and not goes(trip.velocities(0.5 + SLACK_S))
+    trip.eyes.blind = False
+    assert trip.end(3) == "the person is gone"
+    trip.stays_ended()
+    assert sim.pilot.mode == sim.HOLD
+
+
+@case("L01")
+def test_whether_it_flies_is_not_told_any_more(sim, vehicle, case):
+    trip = Trip(sim, vehicle)
+    trip.relay.down = lambda name, q: name != "EXTENDED_SYS_STATE"
+    assert "EXTENDED_SYS_STATE" in trip.end(5)
+    orders = [v[0] for v in goes(trip.relay.velocities())]
+    assert orders[-1] - trip.last("EXTENDED_SYS_STATE") < 1 + 1 / 15 + SLACK_S
+    trip.stays_ended()
+    assert sim.pilot.mode == sim.HOLD
+
+
+@case("L02")
+def test_the_mode_is_not_told_any_more(sim, vehicle, case):
+    """Nobody takes back what might be the pilot's by now, so it is said that it is not certain."""
+    trip = Trip(sim, vehicle)
+    trip.relay.down = lambda name, q: name not in ("HEARTBEAT", "CURRENT_MODE")
+    assert "mode" in trip.end(6)
+    orders = [v[0] for v in goes(trip.relay.velocities())]
+    assert orders[-1] - trip.last("HEARTBEAT", "CURRENT_MODE") < 1.7 + 1 / 15 + SLACK_S
+    assert any("NOT given back" in x for x in trip.said)
+    trip.relay.down = lambda name, q: True
+    trip.stays_ended()
+    sim.hold()
+
+
+@case("L09")
+def test_velocities_that_do_not_arrive_do_not_go_on(sim, vehicle, case):
+    """PX4 goes home by itself, ArduPilot stands still: neither goes on as it was told last."""
+    trip = Trip(sim, vehicle)
+    trip.relay.up = lambda name, a: name != "set_position_target_local_ned_send"
+    trip.sleep_until(6)
+    if sim.ALONE == sim.STEERED:
+        assert sim.pilot.speed < sim.calm and trip.thread.is_alive()
+        vehicle.landed = None  # enough seen: ends it
+        trip.vehicle.at.clear()
+        trip.end(8)
+    else:
+        assert "took over" in trip.end(3)
+        assert sim.pilot.mode == sim.ALONE
+        trip.stays_ended()
+    sim.hold()
+
+
+@case("L10")
+def test_nothing_goes_either_way_for_eight_seconds(sim, vehicle, case):
+    trip = Trip(sim, vehicle)
+    trip.relay.up = trip.relay.down = lambda name, q: False
+    trip.sleep_until(8)
+    trip.relay.up = trip.relay.down = lambda name, q: True
+    assert "not known" in trip.end(3)
+    assert any("NOT given back" in x for x in trip.said)
+    trip.stays_ended()
+    assert sim.pilot.mode == sim.ALONE
+    sim.hold()
+
+
+@case("F11")
+def test_the_pilot_takes_over_while_it_sees_nothing(sim, vehicle, case):
+    trip = Trip(sim, vehicle)
+    trip.eyes.blind = True
+    trip.sleep_until(0.8)
+    sim.mode(sim.HOLD)
+    sim.pilot.until(lambda: sim.pilot.mode == sim.HOLD, 1.5, "not taken")
+    trip.eyes.blind = False
+    assert trip.end(3) in ("the remote controller or the aircraft took over", "the person is gone")
+    trip.stays_ended()
+    assert sim.pilot.mode == sim.HOLD
+
+
+@case("F09")
+def test_when_this_program_dies_each_does_what_the_readme_says(sim, vehicle, case):
     p = sim.pilot
     vehicle.take()
     for _ in range(45):
@@ -126,7 +251,8 @@ def test_when_this_program_dies_each_does_what_the_readme_says(sim, vehicle):
     sim.hold()
 
 
-def test_what_the_pilot_chose_is_not_taken_from_them(sim, vehicle):
+@case("F05")
+def test_what_the_pilot_chose_is_not_taken_from_them(sim, vehicle, case):
     later(3, sim.land)
     began = time.monotonic()
     why = fly(vehicle, Eyes(0.7), 15)

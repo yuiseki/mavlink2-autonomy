@@ -49,6 +49,7 @@ Nothing here knows DJI's SDK.
 - **It never takes off and never lands.** A person does, with the remote controller. It steers an aircraft that hovers already.
 - **It does not fly around obstacles.** It only does not move towards them, see above. Trees with thin branches, wires and glass are hard to see for any such sensor. Fly it where there are none.
 - **It does not know who crouches from who is far away**, nor a child from an adult. With `--size` it would go nearer to them. Keep the person standing.
+- **It does not notice a frozen picture** that keeps coming as if it were new: it is not told when a picture was taken. Then it goes on as if the person stood still.
 - It does not search. When the person is gone, it ends.
 - **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
 - It holds no position. Standing still means a velocity of zero, and PX4's small simulator, whose estimates are off, really went 4 m in 11 s with that. ArduPilot's moved 2 cm.
@@ -94,8 +95,8 @@ mavlink2-autonomy follow --model MODEL.onnx --seconds 30              # steers. 
 Their own simulators, in Docker, without a screen or a GPU. The first run downloads about 50 MB.
 
 ```sh
-uv run pytest            # a minute, no Docker
-uv run pytest -m sitl    # four minutes: takes off, follows, is taken over, lands. Add -k PX4 or -k ArduPilot for one of them
+uv run pytest -n 4       # a minute or two, no Docker
+uv run pytest -m sitl    # seven minutes: takes off, follows, is taken over, lands. Add -k PX4 or -k ArduPilot for one of them
 ```
 
 PX4's ports are fixed (14540, 14550), so close QGroundControl first. GitHub runs all of it at every push.

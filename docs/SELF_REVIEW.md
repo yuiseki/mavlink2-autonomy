@@ -57,6 +57,13 @@ It also said that `stop_safe_iff` was used with no errors at all. Now they are i
 a test: **whatever goes missing, the speed allowed never grows** (`test_knowing_less_never_makes_it_faster`, 3,000 random cases. That is a test, not
 a proof). There is one exception to stopping: with `--lookout` it does go where the sensors see nothing, if nothing within 4.1 m was there before.
 
+## What the simulations found after that
+
+[57 trials](SIMULATION_RESULTS.ja.md) (Japanese) were planned by another agent and run on the same day. **The 2 m of number 3 were not true when both errors were against it:
+1.75 m were left.** `stop_safe_iff` is about one speed, held until it brakes. This program slows down little by little, and for 1.2 s what it was told
+before, which was faster, is still to come. Now that is taken as it was (`Vehicle.coming`), and 2.01 m are left. Also: a distance ahead that stays the same was
+believed as long as any other distance changed, and a try to get control that ended unclear did not say so.
+
 ## Rests on
 
 | | value | from |

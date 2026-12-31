@@ -10,7 +10,7 @@ What it is: [README.md](README.md).
 - The aircraft is reached by MAVLink 2 only. What is missing there is added to dji-mini4pro-mavlink2, not worked around here.
 - No take-off, no landing, no taking the sticks back after somebody else had them. A sign only stops.
 - Unknown is not free, not near, not fine: it means standing still.
-- Do not commit models, films, or places. Write the test first: `uv run pytest`.
+- Do not commit models, films, or places. Write the test first: `uv run pytest -n 4`. The numbers of `docs/SIMULATION_PLAN.ja.md` are the names of its tests.
 - Do not call anything tested that was not, and say with what it was.
 
 | file | knows |

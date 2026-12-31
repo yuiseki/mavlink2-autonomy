@@ -1,5 +1,4 @@
 """The whole way, with the bridge of dji-mini4pro-mavlink2 and its made-up aircraft, over real sockets."""
-import socket
 import threading
 import time
 from fractions import Fraction
@@ -14,20 +13,14 @@ from dji_mini4pro_mavlink2.video import Rtp
 from mavlink2_autonomy.picture import Live
 from mavlink2_autonomy.pilot import Mind, steer
 from mavlink2_autonomy.vehicle import KINDS, Ended, Vehicle
-from stand_in import UP, Eyes, later
-
-
-def port():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+from stand_in import UP, Eyes, free_port, later
 
 
 class Sky:
     def __init__(self, up=3.0):
         self.aircraft, self.feeding, self.change = MockAircraft(), True, {}
         self.aircraft.up, self.aircraft.motors = up, up > 0
-        at = port()
+        at = free_port()
         self.station = Station(("127.0.0.1", at), 40.0, None, self.aircraft)
         threading.Thread(target=self.station.run, daemon=True).start()
         threading.Thread(target=self._feed, daemon=True).start()
@@ -180,7 +173,7 @@ def test_no_policy_gets_more_than_the_limit(sky):
 
 def test_the_picture_comes_through_and_only_the_newest_is_kept():
     import av
-    at = port()
+    at = free_port()
     live, rtp = Live(at), Rtp(("127.0.0.1", at))
     c = av.CodecContext.create("libx264", "w")
     c.width, c.height, c.pix_fmt, c.time_base, c.options = 320, 180, "yuv420p", Fraction(1, 30), {"tune": "zerolatency", "preset": "ultrafast", "g": "10"}

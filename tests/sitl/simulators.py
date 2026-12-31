@@ -14,6 +14,7 @@ from pymavlink import mavutil
 from pymavlink.dialects.v20 import development as m
 
 from mavlink2_autonomy.vehicle import px4
+from stand_in import free_port
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 PX4_IMAGE = "px4io/px4-sitl:v1.18.0@sha256:2d6aedd3dd89f238b08afc64bcbbcba9150e579549f342e405a8279a4a175c13"
@@ -26,12 +27,6 @@ def docker(*a) -> str:
     if r.returncode:
         raise RuntimeError(f"docker {a[0]}: {r.stderr.strip()}")
     return r.stdout.strip()
-
-
-def free_port(kind=socket.SOCK_STREAM):
-    with socket.socket(socket.AF_INET, kind) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def answering(connect, seconds=30):
@@ -129,7 +124,7 @@ class ArduPilot:
 
     def __init__(self):
         docker("build", "-q", "-t", ARDUPILOT_IMAGE, ROOT / "sitl/ardupilot")
-        mine, pilots = free_port(), free_port()
+        mine, pilots = free_port(socket.SOCK_STREAM), free_port(socket.SOCK_STREAM)
         self.box = docker("run", *LIMITS, "-p", f"127.0.0.1:{mine}:5760", "-p", f"127.0.0.1:{pilots}:5762", ARDUPILOT_IMAGE)
         # It waits for somebody on its first port before it starts at all.
         self.connect = f"tcp:127.0.0.1:{mine}"

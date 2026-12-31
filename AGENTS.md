@@ -8,7 +8,7 @@ What it is: [README.md](README.md).
 - A new kind of vehicle comes with its simulator in `tests/sitl/simulators.py`, and passes the same tests as the others.
 - A tolerance in a test is measured, with its date, not widened until it passes.
 - The aircraft is reached by MAVLink 2 only. What is missing there is added to dji-mini4pro-mavlink2, not worked around here.
-- No take-off, no landing, no taking the sticks back after somebody else had them. A sign of the hand only stops.
+- No take-off, no landing, no taking the sticks back after somebody else had them. A sign only stops.
 - Unknown is not free, not near, not fine: it means standing still.
 - Do not commit models, films, or places. Write the test first: `uv run pytest`.
 - Do not call anything tested that was not, and say with what it was.

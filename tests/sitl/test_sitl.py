@@ -91,7 +91,7 @@ def test_goes_along_its_nose_whichever_way_that_points(sim, vehicle, size, sign)
 def test_a_hand_held_up_stops_it(sim, vehicle):
     eyes = Eyes(0.5)
     later(3, lambda: setattr(eyes, "joints", UP))
-    assert fly(vehicle, eyes, 15, size=0.4) == "a hand was held up"
+    assert fly(vehicle, eyes, 15, size=0.4) == "the sign to stop"
     sim.pilot.until(lambda: sim.pilot.mode == sim.HOLD and sim.pilot.speed < sim.calm, 5, "not still")
 
 

@@ -73,7 +73,7 @@ def test_goes_nearer_when_the_person_is_small(sky):
 def test_a_hand_held_up_ends_it(sky):
     eyes = Eyes(0.7)
     later(1.5, lambda: setattr(eyes, "joints", UP))
-    assert fly(sky, eyes, 10) == "a hand was held up"
+    assert fly(sky, eyes, 10) == "the sign to stop"
     assert hovers(sky)
 
 

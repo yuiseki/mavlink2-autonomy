@@ -29,7 +29,7 @@ An older program of ours, with the same way of finding and following but without
 
 | dji-mini4pro-mavlink2 | this |
 |---|---|
-| the app on the phone, DJI to MAVLink 2 and back | finds people, their joints, a sign of the hand |
+| the app on the phone, DJI to MAVLink 2 and back | finds people, their joints, the sign to stop |
 | limits of speed, height and distance; the remote controller always wins | decides where to go, and when to stop. Has a limit of speed of its own |
 | **tells**: state and live picture | **asks**: velocities |
 
@@ -39,7 +39,7 @@ Nothing here knows DJI's SDK.
 
 - **Keeps to one person.** Not the nearest or the biggest of each picture: when two could be the one, it stops.
 - **Turns to them**, and with `--size` keeps the distance.
-- **Stops when they hold a hand up high**, for half a second. That is the only sign, because a sign misread must never do more than stop. Not yet tried with a film of a real raised hand; in films of a person walking it never stopped by mistake.
+- **Stops when they hold a hand up high, or both arms out wide**, for half a second. There is no other sign, because a sign misread must never do more than stop. In 75 minutes of film of a real flying day, it read the one time a person waved both arms at the aircraft, about 1.7 s after they began and in spite of a stuttering network, and nothing else: not touching the hair or a hat, not holding a remote controller (1,250 sightings of people). A single raised hand was not in that film.
 
 ## What it does not do
 
@@ -49,7 +49,7 @@ Nothing here knows DJI's SDK.
 - **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
 - It holds no position. Standing still means a velocity of zero, and PX4's small simulator, whose estimates are off, really went 4 m in 11 s with that. ArduPilot's moved 2 cm.
 
-It ends, with the aircraft hovering and the sticks given back, when: a hand is up, the person is gone, somebody touches the remote controller, the aircraft says nothing for a second, the model fails, or the time is up. It never begins again by itself. Without a fresh picture it stands still.
+It ends, with the aircraft hovering and the sticks given back, when: the sign to stop, the person is gone, somebody touches the remote controller, the aircraft says nothing for a second, the model fails, or the time is up. It never begins again by itself. Without a fresh picture it stands still.
 
 ## Using it
 

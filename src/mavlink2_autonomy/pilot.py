@@ -55,7 +55,7 @@ def steer(vehicle, live, mind: Mind, seconds: float, say=print, hz=15):
             if failed:
                 raise Ended(f"cannot see any more: {failed[0]!r}")
             if mind.stop:
-                raise Ended("a hand was held up")
+                raise Ended("the sign to stop")
             if mind.one.gone:
                 raise Ended("the person is gone")
             if now >= end:

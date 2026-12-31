@@ -4,14 +4,24 @@
 
 Sees people in the live picture of a drone, and steers after one of them, by standard MAVLink 2.
 
-**State: early. It steers one kind of vehicle, and has never steered a real one.**
+**State: early. It has never steered a real vehicle.**
 
-| vehicle | seeing | steering |
+| vehicle | steering tried with | a real one |
 |---|---|---|
-| DJI Mini 4 Pro, through [dji-mini4pro-mavlink2](https://github.com/yuiseki/dji-mini4pro-mavlink2) | with films of real flights | with the bridge's made-up aircraft only |
-| PX4, ArduPilot, others | not tried | **refused**: not tried |
+| DJI Mini 4 Pro, through [dji-mini4pro-mavlink2](https://github.com/yuiseki/dji-mini4pro-mavlink2) | the bridge's made-up aircraft | allowed, not tried yet |
+| PX4 1.18.0, multicopter | its own simulator (SIH) | **refused** |
+| ArduPilot Copter 4.7.3 | its own simulator (SITL) | **refused** |
+| anything else | nothing | **refused** |
 
-The messages are standard, so others can follow. But how a program gets to steer, what the vehicle does when the program falls silent, and who limits height and distance are not the same everywhere. Each has to be made and tried in a simulator first.
+Finding people was tried with films of real flights of the Mini 4 Pro. In the simulators the person is made up: they have no camera.
+
+The velocities are the same standard message for all. The rest is not:
+
+| | gets to steer by | when this program dies | limits of height and distance |
+|---|---|---|---|
+| dji-mini4pro-mavlink2 | `NAV_GUIDED_ENABLE` | hovers after 0.4 s, gives the sticks back after 3 s | in the phone app |
+| PX4 | velocities for a second, then Offboard mode | **started to fly home** (Return), after about a second. With its default settings, and without a remote controller | none here; its own geofence |
+| ArduPilot | Guided mode | stood still, stayed in Guided | none here; its own fence |
 
 An older program of ours, with the same way of finding and following but without MAVLink, followed a person with a real Mini 4 Pro on 2026-12-30.
 
@@ -36,7 +46,8 @@ Nothing here knows DJI's SDK.
 - **It never takes off and never lands.** A person does, with the remote controller. It steers an aircraft that hovers already.
 - **It does not avoid obstacles.** Fly it where there are none.
 - It does not search. When the person is gone, it ends.
-- It does not limit height or distance. The bridge's app does.
+- **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
+- It holds no position. Standing still means a velocity of zero, and in PX4's small simulator that was a drift of 4 m in 11 s. ArduPilot's moved 2 cm.
 
 It ends, with the aircraft hovering and the sticks given back, when: a hand is up, the person is gone, somebody touches the remote controller, the aircraft says nothing for a second, the model fails, or the time is up. It never begins again by itself. Without a fresh picture it stands still.
 
@@ -69,6 +80,19 @@ mavlink2-autonomy follow --model MODEL.onnx --seconds 30              # steers. 
 ```
 
 (with `uv run` before each). `watch` and `follow` need the bridge running with `--video`, `follow` also with `--commands`. The bridge talks to one program: QGroundControl cannot listen on the same ports at the same time.
+
+## Trying it with PX4 and ArduPilot
+
+Their own simulators, in Docker, without a screen or a GPU. The first run downloads about 50 MB.
+
+```sh
+uv run pytest            # a minute, no Docker
+uv run pytest -m sitl    # four minutes: takes off, follows, is taken over, lands. Add -k PX4 or -k ArduPilot for one of them
+```
+
+PX4's ports are fixed (14540, 14550), so close QGroundControl first. GitHub runs all of it at every push.
+
+`follow --simulator` steers them by hand. **It says that nothing real is at the other end. Do not use it to get around the refusal.**
 
 ## Before it moves a real aircraft
 

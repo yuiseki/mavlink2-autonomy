@@ -3,7 +3,10 @@
 What it is: [README.md](README.md).
 
 - **Never steer a real aircraft unless a person has said yes to that one flight**, holds the remote controller and is watching.
-- Order of trying: `replay`, the bridge's `MockAircraft` (`tests/test_flight.py`), the aircraft's own simulator, then a person decides.
+- Order of trying: `replay`, the bridge's `MockAircraft` (`tests/test_flight.py`), PX4 and ArduPilot (`tests/sitl/`, `pytest -m sitl`), the aircraft's own simulator, then a person decides.
+- `real=True` in `KINDS` is for a person to set, after real flights. Never use `--simulator` with anything real.
+- A new kind of vehicle comes with its simulator in `tests/sitl/simulators.py`, and passes the same tests as the others.
+- A tolerance in a test is measured, with its date, not widened until it passes.
 - The aircraft is reached by MAVLink 2 only. What is missing there is added to dji-mini4pro-mavlink2, not worked around here.
 - No take-off, no landing, no taking the sticks back after somebody else had them. A sign of the hand only stops.
 - Unknown is not free, not near, not fine: it means standing still.

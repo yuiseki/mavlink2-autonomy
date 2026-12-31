@@ -1,12 +1,14 @@
 """The aircraft over MAVLink 2: what it says, and velocities to it. It must be in the air already: nothing here takes off or lands.
 
-How a program gets to steer is not the same everywhere, so only a vehicle that was tried is steered: the one of dji-mini4pro-mavlink2.
+The velocities are the same for all. How a program gets to steer, and gives it back, is not: that is in KINDS, and whoever is not
+there is not steered. Those tried in a simulator only are steered in a simulator only.
 """
 from __future__ import annotations
 
 import math
 import threading
 import time
+from dataclasses import dataclass
 
 from pymavlink import mavutil
 from pymavlink.dialects.v20 import development as m  # common.xml, and CURRENT_MODE, which pymavlink 2.4.50 has only there
@@ -14,9 +16,33 @@ from pymavlink.dialects.v20 import development as m  # common.xml, and CURRENT_M
 VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMASK_Y_IGNORE | m.POSITION_TARGET_TYPEMASK_Z_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_AX_IGNORE | m.POSITION_TARGET_TYPEMASK_AY_IGNORE | m.POSITION_TARGET_TYPEMASK_AZ_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_YAW_IGNORE)
-HOVERS, STEERED = 106, 117  # custom_mode of the bridge: "P-GPS" and "App control"
-OLD_S = 1.0  # telemetry older than this is no telemetry
+OLD_S, MODE_OLD_S = 1.0, 1.7  # what is older than this is not known
 MAX_SPEED, MAX_TURN = 1.0, 30.0  # m/s and degrees/s, whatever a policy asks for. The phone has limits of its own
+
+
+COPTERS = {m.MAV_TYPE_QUADROTOR, m.MAV_TYPE_TRICOPTER, m.MAV_TYPE_HEXAROTOR, m.MAV_TYPE_OCTOROTOR, m.MAV_TYPE_DODECAROTOR, m.MAV_TYPE_DECAROTOR}
+
+
+@dataclass(frozen=True)
+class Kind:
+    name: str
+    hovers: frozenset  # modes, as custom_mode, in which it stands still by itself with the sticks let go
+    steered: int  # the mode in which it takes velocities
+    real: bool = False  # may a real one be steered
+    lead_s: float = 0.0  # it wants velocities for this long before it lets a program in
+
+
+def px4(main, sub=0):
+    return main << 16 | sub << 24
+
+
+# There is no way to tell by MAVLink that the bridge is behind a "generic" autopilot, but no other has these mode numbers.
+BRIDGE = Kind("dji-mini4pro-mavlink2", frozenset({106}), 117, real=True)  # "P-GPS", "App control"
+KINDS = {
+    m.MAV_AUTOPILOT_GENERIC: BRIDGE,
+    m.MAV_AUTOPILOT_PX4: Kind("PX4", frozenset({px4(3), px4(4, 3)}), px4(6), lead_s=1.0),  # Position, Hold; Offboard
+    m.MAV_AUTOPILOT_ARDUPILOTMEGA: Kind("ArduPilot", frozenset({5, 16, 17}), 4),  # Loiter, PosHold, Brake; Guided
+}
 
 
 class Ended(Exception):
@@ -24,22 +50,28 @@ class Ended(Exception):
 
 
 class Vehicle:
-    def __init__(self, connect="udpin:127.0.0.1:14550", wait_s=10.0):
+    def __init__(self, connect="udpin:127.0.0.1:14550", wait_s=10.0, simulator=False):
+        """simulator: the caller knows that nothing real is at the other end."""
         self.link = mavutil.mavlink_connection(connect, source_system=245, source_component=m.MAV_COMP_ID_ONBOARD_COMPUTER, dialect="development")
         self.lock = threading.Lock()  # one writer at a time
-        self.system = self.component = self.autopilot = None
+        self.simulator, self.system, self.component, self.autopilot, self.type = simulator, None, None, None, None
         self.mode = self.landed = self.height = self.battery = None
         self.at = {}  # message -> when it came
         self.acks, self.texts, self.running = {}, [], True
-        self.steering = False
+        self.steering, self.before = False, None
         self.first = threading.Event()
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
         if not self.first.wait(wait_s):
             self.close()
             raise TimeoutError(f"no vehicle at {connect}")
-        for message, hz in (m.MAVLINK_MSG_ID_CURRENT_MODE, 10), (m.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 5):
-            self._send(m.MAV_CMD_SET_MESSAGE_INTERVAL, message, 1e6 / hz)
+        self.kind = KINDS.get(self.autopilot) if self.type in COPTERS else None
+        end = time.monotonic() + 5
+        while time.monotonic() < end and self.silent:  # a request can get lost
+            # Not every one has CURRENT_MODE, and not every one lets its heartbeat be changed.
+            for message, hz in (m.MAVLINK_MSG_ID_CURRENT_MODE, 10), (m.MAVLINK_MSG_ID_HEARTBEAT, 10), (m.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 5):
+                self._send(m.MAV_CMD_SET_MESSAGE_INTERVAL, message, 1e6 / hz)
+            time.sleep(0.5)
 
     def close(self):
         self.running = False
@@ -63,12 +95,13 @@ class Vehicle:
             if self.system is None:
                 if kind != "HEARTBEAT" or q.get_srcComponent() != m.MAV_COMP_ID_AUTOPILOT1:
                     continue
-                self.system, self.component, self.autopilot = q.get_srcSystem(), q.get_srcComponent(), q.autopilot
+                self.type, self.autopilot, self.component, self.system = q.type, q.autopilot, q.get_srcComponent(), q.get_srcSystem()
                 self.link.target_system, self.link.target_component = self.system, self.component
             if q.get_srcSystem() != self.system:
                 continue
             if kind in ("HEARTBEAT", "CURRENT_MODE") and q.get_srcComponent() == self.component:
                 self.mode = q.custom_mode
+                self.at["mode"] = time.monotonic()
             elif kind == "EXTENDED_SYS_STATE":
                 self.landed = q.landed_state
             elif kind == "GLOBAL_POSITION_INT":
@@ -84,9 +117,12 @@ class Vehicle:
                 self.first.set()
 
     @property
-    def age(self) -> float:
-        """Seconds since its state was last told."""
-        return time.monotonic() - self.at.get("EXTENDED_SYS_STATE", -math.inf)
+    def silent(self) -> str | None:
+        """What was not told lately, or None. PX4 tells its mode only twice a second, so one that got lost is forgiven."""
+        now = time.monotonic()
+        late = [f"{k} {now - self.at[k]:.1f} s ago" if k in self.at else f"no {k}" for k, limit in (("mode", MODE_OLD_S), ("EXTENDED_SYS_STATE", OLD_S))
+                if now - self.at.get(k, -math.inf) > limit]
+        return ", ".join(late) or None
 
     @property
     def last_words(self) -> str:
@@ -110,7 +146,7 @@ class Vehicle:
         return None
 
     def velocity(self, forward, right, up, turn):
-        """m/s and degrees/s, seen from the aircraft. Without a new one for 0.4 s it hovers."""
+        """m/s and degrees/s, seen from the aircraft. Send them often: when they stop, each kind does something else."""
         if not all(map(math.isfinite, (forward, right, up, turn))):
             forward = right = up = turn = 0.0
         speed = math.sqrt(forward ** 2 + right ** 2 + up ** 2)
@@ -122,44 +158,81 @@ class Vehicle:
 
     def not_ready(self) -> str | None:
         """Why it may not be steered now."""
-        if self.autopilot != m.MAV_AUTOPILOT_GENERIC:
-            return "steering was never tried with this autopilot"
-        if self.age > OLD_S:
-            return "its state is not known"
+        if self.kind is None:
+            return "steering was never tried with this kind of vehicle"
+        if not (self.kind.real or self.simulator):
+            return f"steering {self.kind.name} was tried in its simulator only"
+        if self.silent:
+            return f"its state is not known: {self.silent}"
         if self.landed != m.MAV_LANDED_STATE_IN_AIR:
             return "it is not in the air. Take off with the remote controller first"
-        if self.mode != HOVERS:
-            return "it is not hovering by itself (remote controller in N, nothing else under way)"
+        if self.mode not in self.kind.hovers:
+            return "it is not in a mode in which it hovers by itself"
         return None
 
-    def take(self, timeout_s=4.0):
+    def _ask(self, steer: bool):
+        if self.kind is BRIDGE:
+            return m.MAV_CMD_NAV_GUIDED_ENABLE, steer
+        mode = self.kind.steered if steer else self.before
+        return (m.MAV_CMD_DO_SET_MODE, m.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
+                *((mode >> 16 & 0xFF, mode >> 24) if self.autopilot == m.MAV_AUTOPILOT_PX4 else (mode,)))
+
+    def take(self, timeout_s=5.0):
         """Gets to steer, and stands still. Raises Ended when it does not."""
         if why := self.not_ready():
             raise Ended(why)
-        if self.command(m.MAV_CMD_NAV_GUIDED_ENABLE, 1) != m.MAV_RESULT_ACCEPTED:
-            raise Ended(f"no control: {self.last_words}")
-        self.steering = True
-        end = time.monotonic() + timeout_s
-        while self.mode != STEERED:
-            if time.monotonic() > end:
+        began, asked, ask = time.monotonic(), False, self._ask(True)
+        self.before = self.mode
+        self.acks.pop(ask[0], None)
+        while self.mode != self.kind.steered:
+            now, answer = time.monotonic(), self.acks.get(ask[0])
+            if now - began > timeout_s or answer not in (None, m.MAV_RESULT_ACCEPTED, m.MAV_RESULT_IN_PROGRESS):
                 self.give_back()
                 raise Ended(f"no control: {self.last_words}")
-            self.velocity(0, 0, 0, 0)
+            if self.mode not in self.kind.hovers or self.landed != m.MAV_LANDED_STATE_IN_AIR:
+                self.steering = False  # not ours to give back
+                raise Ended("the pilot or the aircraft did something else")
+            if not asked and now - began >= self.kind.lead_s:
+                asked = self.steering = True
+                self._send(*ask)
+            if self.kind.lead_s or answer == m.MAV_RESULT_ACCEPTED:
+                self.velocity(0, 0, 0, 0)
             time.sleep(0.1)
 
     def check(self):
         """While steering, before every velocity. Raises Ended when somebody else has it now, or nothing is known."""
-        if self.age > OLD_S:
-            raise Ended("its state is not known any more")
+        if silent := self.silent:
+            raise Ended(f"its state is not known any more: {silent}")
         if self.landed != m.MAV_LANDED_STATE_IN_AIR:
             raise Ended("it is not in the air any more")
-        if self.mode != STEERED:
+        if self.mode != self.kind.steered:
             raise Ended("the remote controller or the aircraft took over")
 
-    def give_back(self):
-        """Stops, and leaves it hovering to the person with the remote controller."""
-        if self.steering:
-            self.steering = False
+    def give_back(self) -> bool:
+        """Stops, and leaves it hovering to the person with the remote controller. False when that is not certain."""
+        if not self.steering:
+            return True
+        self.steering = False
+        if self.kind is BRIDGE:
             self.velocity(0, 0, 0, 0)
-            return self.command(m.MAV_CMD_NAV_GUIDED_ENABLE, 0) == m.MAV_RESULT_ACCEPTED
+            return self.command(*self._ask(False)) == m.MAV_RESULT_ACCEPTED
+        # Whoever changed the mode wants the new one: putting the old one back would take it from them, a landing too. What was
+        # told last can be older than their hand on the switch, so it stands still until it has been told anew.
+        asked, end = time.monotonic(), time.monotonic() + MODE_OLD_S
+        while self.at.get("mode", -math.inf) <= asked:
+            if self.landed != m.MAV_LANDED_STATE_IN_AIR:
+                return True
+            if time.monotonic() > end:
+                return False
+            self.velocity(0, 0, 0, 0)
+            time.sleep(0.05)
+        if self.mode != self.kind.steered or self.landed != m.MAV_LANDED_STATE_IN_AIR:
+            return True
+        self._send(*self._ask(False))
+        end = time.monotonic() + MODE_OLD_S
+        while self.mode == self.kind.steered:
+            if time.monotonic() > end:
+                return False
+            self.velocity(0, 0, 0, 0)  # until the other mode has it
+            time.sleep(0.05)
         return True

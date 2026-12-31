@@ -64,7 +64,7 @@ def watch(a):
 
 def follow(a):
     detector = load(a.model)
-    vehicle, live = Vehicle(a.connect), Live(a.video_port)
+    vehicle, live = Vehicle(a.connect, simulator=a.simulator), Live(a.video_port)
     try:
         if not (got := live.next(0, 10)):
             sys.exit("Not started: no picture.")
@@ -98,6 +98,7 @@ def main():
             q.add_argument("--video-port", type=int, default=5600)
         if name == "follow":
             q.add_argument("--connect", default="udpin:127.0.0.1:14550", help="as pymavlink writes it")
+            q.add_argument("--simulator", action="store_true", help="nothing real is at the other end: steers PX4 and ArduPilot too")
             q.add_argument("--seconds", type=float, default=30, help="at most (30)")
     a = p.parse_args()
     a.does(a)

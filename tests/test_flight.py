@@ -11,11 +11,10 @@ from dji_mini4pro_mavlink2.sources import MockAircraft
 from dji_mini4pro_mavlink2.vehicle import read
 from dji_mini4pro_mavlink2.video import Rtp
 
-from mavlink2_autonomy.detect import Thing
 from mavlink2_autonomy.picture import Live
 from mavlink2_autonomy.pilot import Mind, steer
-from mavlink2_autonomy.vehicle import Ended, Vehicle
-from test_gesture import UP
+from mavlink2_autonomy.vehicle import KINDS, Ended, Vehicle
+from stand_in import UP, Eyes, later
 
 
 def port():
@@ -51,29 +50,6 @@ def sky():
     s = Sky()
     yield s
     s.close()
-
-
-class Eyes:
-    """Stands in for Live and for the model at once: a person at `x` of the width, or nobody."""
-
-    def __init__(self, x=0.5, joints=None):
-        self.x, self.joints, self.n, self.blind, self.broken = x, joints, 0, False, False
-
-    def next(self, after, timeout_s=0.5):
-        time.sleep(0.05)
-        if self.blind:
-            return None
-        self.n += 1
-        return self.n, np.zeros((540, 960, 3), np.uint8), time.monotonic()
-
-    def find(self, img):
-        if self.broken:
-            raise RuntimeError("model")
-        return [] if self.x is None else [Thing("person", 0.9, (self.x * 960 - 30, 170, self.x * 960 + 30, 370), self.joints)]
-
-
-def later(seconds, do):
-    threading.Timer(seconds, do).start()
 
 
 def fly(sky, eyes, seconds=4.0, **k):
@@ -172,9 +148,15 @@ def test_never_takes_off():
 
 
 def test_only_what_was_tried_is_steered(sky):
-    sky.vehicle.autopilot = 12  # PX4
+    sky.vehicle.kind = None
     with pytest.raises(Ended, match="never tried"):
         sky.vehicle.take()
+    for kind in KINDS.values():
+        if not kind.real:
+            sky.vehicle.kind = kind
+            with pytest.raises(Ended, match="simulator only"):
+                sky.vehicle.take()
+    assert sky.aircraft.mode == "GPS_ATTI"
 
 
 def test_a_phone_that_only_shows_is_not_steered(sky):

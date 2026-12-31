@@ -31,3 +31,6 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-m 'not sitl'"
+markers = ["sitl: PX4 and ArduPilot themselves, in their simulators. Needs Docker: pytest -m sitl"]

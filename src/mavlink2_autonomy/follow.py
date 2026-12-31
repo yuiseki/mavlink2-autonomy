@@ -34,6 +34,10 @@ class Follow:
         if sighting:
             self.seen, self.seen_at = sighting, at
 
+    def forget(self):
+        """Whom it saw last is no reason to go on. It takes a new sighting."""
+        self.seen_at = -math.inf  # `seen` stays: another thread may be reading it
+
     def velocity(self, now: float):
         """(forward, right, up in m/s, yaw rate in degrees/s, clockwise)"""
         if now - self.seen_at > self.lost_s:

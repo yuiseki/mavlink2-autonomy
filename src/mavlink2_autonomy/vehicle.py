@@ -17,13 +17,16 @@ VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMAS
                  | m.POSITION_TARGET_TYPEMASK_AX_IGNORE | m.POSITION_TARGET_TYPEMASK_AY_IGNORE | m.POSITION_TARGET_TYPEMASK_AZ_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_YAW_IGNORE)
 OLD_S, MODE_OLD_S = 1.0, 1.7  # what is older than this is not known
+MAX_SPEED, MAX_TURN = 1.0, 30.0  # m/s and degrees/s, whatever a policy asks for. The phone has limits of its own
 STOP_M = 2.0  # comes to rest no nearer than this to anything in its way
 # From something being there to the aircraft beginning to brake: AROUND_OLD_S, 0.45 s for DJI, the phone, the bridge and this program (a guess),
 # and 0.25 s that a real Mini 4 Pro took on 2026-12-30. It then braked with 1 m/s^2 or more: from 0.4 to 0.5 m/s it went 0.16 to 0.24 m farther.
 AROUND_OLD_S, REACT_S, BRAKE = 0.5, 1.2, 1.0
 CORRIDOR, BESIDE_M = 45.0, 1.0  # in its way: within so many degrees of where it goes, 15 of them for MAX_TURN in AROUND_OLD_S; or so near beside it
+SPEED_ERR = 0.1  # m/s faster than it was asked to go: the most of 87 moments of 2026-12-30, at up to 0.5 m/s in hardly any wind
+DISTANCE_ERR_M = 0.2  # a guess
+NEAR_M = STOP_M + DISTANCE_ERR_M + (MAX_SPEED + SPEED_ERR) * REACT_S + (MAX_SPEED + SPEED_ERR) ** 2 / (2 * BRAKE)  # from here on it goes slower
 STUCK_M = 0.5  # after so much way a distance to something must have changed
-MAX_SPEED, MAX_TURN = 1.0, 30.0  # m/s and degrees/s, whatever a policy asks for. The phone has limits of its own
 
 
 COPTERS = {m.MAV_TYPE_QUADROTOR, m.MAV_TYPE_TRICOPTER, m.MAV_TYPE_HEXAROTOR, m.MAV_TYPE_OCTOROTOR, m.MAV_TYPE_DODECAROTOR, m.MAV_TYPE_DECAROTOR}
@@ -51,6 +54,13 @@ KINDS = {
 }
 
 
+def able_to_stop(d: float) -> float:
+    """m/s at most, with something `d` metres away. No limit from where it is none for MAX_SPEED."""
+    if d >= NEAR_M:
+        return math.inf
+    return max(0.0, BRAKE * (math.sqrt(REACT_S ** 2 + 2 * max(0.0, d - DISTANCE_ERR_M - STOP_M) / BRAKE) - REACT_S) - SPEED_ERR)
+
+
 class Ended(Exception):
     """Steering is over, and why. It is never taken up again by itself."""
 
@@ -61,6 +71,7 @@ class Vehicle:
         because they are off, a person looks instead. What they do see stops it all the same."""
         self.lookout, self.around, self.blocked = lookout, None, None
         self.went, self.sent_at = 0.0, -math.inf  # m asked for since the distances changed
+        self.last = (math.inf,) * 72  # m, by direction: what was there when that was last known
         self.tilt = None  # of the camera, degrees above the horizon
         self.link = mavutil.mavlink_connection(connect, source_system=245, source_component=m.MAV_COMP_ID_ONBOARD_COMPUTER, dialect="development")
         self.lock = threading.Lock()  # one writer at a time
@@ -117,9 +128,7 @@ class Vehicle:
             elif kind == "EXTENDED_SYS_STATE":
                 self.landed = q.landed_state
             elif kind == "OBSTACLE_DISTANCE":
-                if self.around is None or list(q.distances) != list(self.around.distances):
-                    self.went = 0.0
-                self.around = q
+                self.see_around(q)
             elif kind == "GIMBAL_DEVICE_ATTITUDE_STATUS":
                 w, x, y, z = q.q
                 self.tilt = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x)))))
@@ -171,16 +180,25 @@ class Vehicle:
             time.sleep(0.02)
         return None
 
+    def see_around(self, q):
+        """Not knowing, or not seeing as far, does not take away what was there. Only seeing that it is gone does."""
+        if self.around is None or list(q.distances) != list(self.around.distances):
+            self.went = 0.0
+        reach = q.max_distance / 100
+        self.last = tuple(d / 100 if d <= q.max_distance else was if d == 0xFFFF or was > reach else math.inf for d, was in zip(q.distances, self.last))
+        self.around = q
+
     def room(self, forward, right) -> tuple[float, str | None]:
         """How fast it may go that way, and why not faster. A vehicle that never told a distance has no such sensors, as far as we know.
 
-        In the way is what is nearly ahead, and what it would brush against. The speed is the greatest at which it still comes to
-        rest STOP_M before it: v REACT_S + v^2 / (2 BRAKE) = d - STOP_M (kick_limit_iff in LeanControlTheory).
+        In the way is what is nearly ahead, and what it would brush against. The speed is the greatest at which it still comes to rest
+        STOP_M before it, with both errors against it: d - DISTANCE_ERR_M - STOP_M = v REACT_S + v^2 / (2 BRAKE) for v + SPEED_ERR
+        (stop_safe_iff and kick_limit_iff in LeanControlTheory). Whoever knows less never goes faster.
         """
         q = self.around
         if q is None or not (forward or right):
             return math.inf, None
-        there, step = math.degrees(math.atan2(right, forward)), q.increment_f or q.increment
+        there, step, reach = math.degrees(math.atan2(right, forward)), q.increment_f or q.increment, q.max_distance / 100
         fresh = time.monotonic() - self.at["OBSTACLE_DISTANCE"] <= AROUND_OLD_S
         near, blind = math.inf, not (fresh and step and q.frame == m.MAV_FRAME_BODY_FRD)
         if not blind:
@@ -193,15 +211,19 @@ class Vehicle:
                 if d <= q.max_distance and (off <= CORRIDOR or off < 90 and d / 100 * math.sin(math.radians(off)) <= BESIDE_M):
                     near = min(near, d / 100)
             blind |= ahead * abs(step) < 2 * CORRIDOR
-        if near < STOP_M:
+        if (limit := able_to_stop(near)) == 0:
             return 0.0, f"something is {near:.1f} m away"
         if near < math.inf and self.went > STUCK_M:
             return 0.0, "the distances stay the same though it moves"
-        if blind and not self.lookout:
-            return 0.0, "its sensors do not see that way"
-        if near == math.inf:
-            return math.inf, None
-        return BRAKE * (math.sqrt(REACT_S ** 2 + 2 * (near - STOP_M) / BRAKE) - REACT_S), f"something is {near:.1f} m away"
+        if blind or reach < NEAR_M:
+            # Which way it was then says little about now, so any direction counts.
+            if (was := min(self.last)) < NEAR_M:
+                return 0.0, f"something was {was:.1f} m away, and nobody saw it go"
+            if blind and not self.lookout:
+                return 0.0, "its sensors do not see that way"
+            if not self.lookout and able_to_stop(reach) < limit:
+                return able_to_stop(reach), f"its sensors see no farther than {reach:.1f} m"
+        return limit, None if near == math.inf else f"something is {near:.1f} m away"
 
     def velocity(self, forward, right, up, turn):
         """m/s and degrees/s, seen from the aircraft. Send them often: when they stop, each kind does something else.

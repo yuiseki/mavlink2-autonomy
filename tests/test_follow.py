@@ -1,8 +1,11 @@
 import math
 
+import numpy as np
 import pytest
 
+from mavlink2_autonomy.detect import Thing
 from mavlink2_autonomy.follow import HFOV_DEG, STILL, Follow
+from mavlink2_autonomy.pilot import Mind
 
 
 def go(sighting, **k):
@@ -68,3 +71,26 @@ def test_where_in_the_picture_the_person_is_counts_for_the_angle():
     f.tilt = None
     f.see((0, 0, 0.1), 0)
     assert f.velocity(0)[0] == 0
+
+
+def test_in_doubt_whom_to_follow_it_stands_still_at_once():
+    """A reviewer found it: the last velocity went on for up to half a second."""
+    class Model:
+        def find(self, img):
+            return [Thing("person", 0.9, (x - 10, 20, x + 10, 40), None) for x in self.at]
+
+    model, img = Model(), np.zeros((56, 100, 3), np.uint8)
+    mind = Mind(model, size=0.4)
+    model.at = [50]
+    for n in range(6):
+        mind.see(img, n / 15)
+    model.at = []  # not found in one picture: that happens, and it goes on for a moment
+    mind.see(img, 6 / 15)
+    assert mind.velocity(6 / 15)[0] > 0
+    model.at = [47, 53]
+    mind.see(img, 7 / 15)
+    assert "two" in mind.one.why
+    assert mind.velocity(7 / 15) == STILL
+    model.at = []
+    mind.see(img, 8 / 15)
+    assert mind.velocity(8 / 15) == STILL  # the doubt is not over because nobody is seen

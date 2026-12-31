@@ -90,11 +90,11 @@ def test_something_near_keeps_it_where_it_is(sky):
     assert hovers(sky)
 
 
-def test_it_comes_to_rest_two_metres_before_a_wall(sky):
-    """The wall stands still, so the aircraft sees it come nearer."""
+def test_it_comes_to_rest_more_than_two_metres_before_a_wall(sky):
+    """The wall stands still, so the aircraft sees it come nearer. It creeps the last bit up to 2.33 m, which leaves room for the errors."""
     sky.change = lambda: wall(3.2 - sky.aircraft.north)
     fly(sky, Eyes(0.5), 7, size=0.6)  # 0.5 m/s for 7 s would be 3.5 m
-    assert 0.8 < sky.aircraft.north < 1.25
+    assert 2.3 < 3.2 - sky.aircraft.north < 2.6
 
 
 def test_without_knowing_the_tilt_of_the_camera_it_goes_no_nearer(sky):

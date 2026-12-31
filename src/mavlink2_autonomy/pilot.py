@@ -20,6 +20,8 @@ class Mind:
     def see(self, picture, at: float):
         self.sighting = self.one.find(picture, at)
         self.follow.see(self.sighting, at)
+        if self.one.doubt:
+            self.follow.forget()
         thing = self.one.thing
         self.stop |= self.raised.see(thing and thing.joints, at)
 

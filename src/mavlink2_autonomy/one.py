@@ -34,10 +34,11 @@ class One:
         self.seen: list[Thing] = []
         self.thing: Thing | None = None  # the one, in the last picture that was looked at
         self.gone, self.why = False, "nothing yet"
+        self.doubt = False  # in the last picture two could be the one
 
     def find(self, img, now: float):
         h, w = img.shape[:2]
-        self.thing = None
+        self.thing, self.doubt = None, False
         self.seen = [t for t in self.detector.find(img) if t.kind == self.kind and t.score >= self.least]
         boxes = [(np.array(t.box) / w, t) for t in self.seen]
         if self.gone or self.times >= self.sure and now - self.at > self.lost_s:
@@ -49,7 +50,7 @@ class One:
                 return None
             self.box, self.thing = boxes[min(able)[1]]
             self.speed, self.at, self.times = np.zeros(4), now, 1
-            return self._answer(h / w) if self.sure <= 1 else None
+            return self._answer(h / w, self.box) if self.sure <= 1 else None
         # Where it should be now. Not far: a guess gets worse with every picture that misses it.
         guess = self.box + self.speed * min(now - self.at, 0.3)
         near = sorted(((overlap(guess, b), n) for n, (b, _) in enumerate(boxes)), reverse=True)
@@ -61,7 +62,7 @@ class One:
             return None
         # Two people, not two boxes of one.
         if len(near) > 1 and near[1][0] > 0.7 * near[0][0] and overlap(near[0][1], near[1][1]) < 0.6:
-            self.why = "two of them"
+            self.doubt, self.why = True, "two of them"
             return None
         _, new, self.thing = near[0]
         dt, before = max(now - self.at, 1e-3), self.box
@@ -69,9 +70,10 @@ class One:
         if self.times > 1:
             self.speed = 0.7 * self.speed + 0.3 * (self.box - before) / dt if dt < 0.5 else np.zeros(4)
         self.at, self.times, self.why = now, self.times + 1, ""
-        return self._answer(h / w) if self.times >= self.sure else None
+        return self._answer(h / w, new) if self.times >= self.sure else None
 
-    def _answer(self, high):
+    def _answer(self, high, new):
+        """`new` is the box as the model saw it: the smoothed one comes to the edge later."""
         x0, y0, x1, y1 = map(float, self.box)
-        cut = y0 < 0.012 or y1 > high - 0.012
+        cut = min(y0, new[1]) < 0.012 or max(y1, new[3]) > high - 0.012
         return (x0 + x1) / 2 - 0.5, (y0 + y1 - high) / 2, None if cut else y1 - y0

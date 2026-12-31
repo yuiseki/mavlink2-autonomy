@@ -1,10 +1,11 @@
 """What the made-up aircraft of the bridge cannot show: vehicles that tell their mode seldom."""
 import math
+import random
 import time
 
 import pytest
 
-from mavlink2_autonomy.vehicle import BRAKE, KINDS, REACT_S, STOP_M, Ended, Vehicle, m, px4
+from mavlink2_autonomy.vehicle import BRAKE, DISTANCE_ERR_M, KINDS, MAX_SPEED, REACT_S, SPEED_ERR, STOP_M, Ended, Vehicle, m, px4
 
 HOLD, OFFBOARD, LAND = px4(4, 3), px4(6), px4(4, 6)
 
@@ -17,6 +18,7 @@ class Slow(Vehicle):
         self.landed, self.mode, self.before, self.steering = m.MAV_LANDED_STATE_IN_AIR, OFFBOARD, HOLD, True
         self.at, self.acks, self.texts, self.sent, self.moved = {"mode": time.monotonic()}, {}, [], [], []
         self.plan = []
+        self.around, self.last = None, (math.inf,) * 72
 
     def tell(self, after_s, mode):
         self.plan.append((time.monotonic() + after_s, mode))
@@ -82,15 +84,18 @@ def test_asked_for_and_then_the_pilot_lands(slow):
     assert len(slow.sent) == 1  # nothing after that
 
 
-def told(slow, cm, age=0.0, **change):
+def told(slow, cm, age=0.0, keep=False, **change):
     """OBSTACLE_DISTANCE with `cm` by direction, free elsewhere."""
     distances = [1201] * 72
     for a, d in cm.items():
         distances[a // 5] = d
     slow.lookout, slow.went = False, 0.0
-    slow.around = m.MAVLink_obstacle_distance_message(0, 4, distances, 5, 0, 1200, 0, 0, m.MAV_FRAME_BODY_FRD)
+    if not keep:
+        slow.last = (math.inf,) * 72
+    q = m.MAVLink_obstacle_distance_message(0, 4, distances, 5, 0, 1200, 0, 0, m.MAV_FRAME_BODY_FRD)
     for k, v in change.items():
-        setattr(slow.around, k, v)
+        setattr(q, k, v)
+    slow.see_around(q)
     slow.at["OBSTACLE_DISTANCE"] = time.monotonic() - age
     return slow
 
@@ -110,12 +115,59 @@ def test_what_it_would_brush_against_counts_too(slow, a):
     assert told(slow, {a: 60}).room(-1, 0)[0] == math.inf  # and it may go away from it
 
 
-@pytest.mark.parametrize("d", [2.01, 2.2, 2.7, 3.0, 3.5, 5.0, 11.9])
+@pytest.mark.parametrize("d", [2.4, 2.7, 3.0, 3.5, 4.1])
 def test_it_can_always_still_stop(slow, d):
-    """LeanControlTheory, stop_safe_iff and kick_limit_iff: at the greatest speed allowed, it comes to rest STOP_M before it."""
-    v, _ = told(slow, {0: round(d * 100)}).room(1, 0)
-    assert v * REACT_S + v * v / (2 * BRAKE) == pytest.approx(d - STOP_M, abs=1e-6)
-    assert told(slow, {0: 199}).room(1, 0)[0] == 0
+    """LeanControlTheory, stop_safe_iff and kick_limit_iff: at the greatest speed allowed, and with both errors against it, it
+    comes to rest STOP_M before it."""
+    v = told(slow, {0: round(d * 100)}).room(1, 0)[0] + SPEED_ERR
+    assert v * REACT_S + v * v / (2 * BRAKE) == pytest.approx(d - DISTANCE_ERR_M - STOP_M, abs=1e-6)
+    assert told(slow, {0: 230}).room(1, 0)[0] == 0  # nothing is left for the errors
+
+
+def test_news_that_stop_do_not_take_away_what_was_there(slow):
+    """A reviewer found it: with a lookout, 0.8 m ahead held it back only as long as it was told anew."""
+    for later in (dict(cm={}, age=0.6), dict(cm=dict.fromkeys(range(0, 360, 5), 0xFFFF)), dict(cm={}, max_distance=50)):
+        told(slow, {0: 80}).lookout = True
+        assert slow.room(1, 0)[0] == 0
+        if "age" in later:
+            slow.at["OBSTACLE_DISTANCE"] -= 0.6
+        else:
+            told(slow, later.pop("cm"), keep=True, **later).lookout = True
+        limit, why = slow.room(1, 0)
+        assert limit == 0 and "0.8 m" in why
+        told(slow, {}, keep=True).lookout = True  # seen to be free
+        assert slow.room(1, 0) == (math.inf, None)
+
+
+def test_a_lookout_may_go_on_when_nothing_near_was_there(slow):
+    told(slow, {0: 500, 180: 500}, age=0.6).lookout = True
+    assert slow.room(1, 0) == (math.inf, None)
+
+
+@pytest.mark.parametrize("reach, v", [(100, 0), (200, 0), (300, None), (1200, math.inf)])
+def test_nothing_within_reach_is_no_more_than_that(slow, reach, v):
+    """A reviewer found it: free for 1 m was free."""
+    told(slow, {}, max_distance=reach, distances=[reach + 1] * 72)
+    limit, why = slow.room(1, 0)
+    assert limit == v if v is not None else 0 < limit < 0.8
+    assert limit or "1.0 m" in why or "2.0 m" in why
+
+
+def test_knowing_less_never_makes_it_faster(slow):
+    """Anything can go missing: some directions, the reach, the news as a whole. The speed allowed does not grow by it."""
+    dice, faster = random.Random(1), 0
+    for n in range(3000):
+        cm = {dice.randrange(72) * 5: dice.randrange(1201) for _ in range(dice.randrange(5))}
+        told(slow, cm).lookout = look = dice.random() < 0.5
+        way = math.cos(a := dice.random() * 7), math.sin(a)
+        before = min(MAX_SPEED, slow.room(*way)[0])
+        reach, blind = dice.choice((100, 250, 600, 1200)), dice.random()
+        less = [0xFFFF if dice.random() < blind else d if d <= reach else reach + 1 for d in slow.around.distances]
+        told(slow, {}, keep=True, age=dice.choice((0, 0.6)), max_distance=reach, distances=less).lookout = look
+        after = min(MAX_SPEED, slow.room(*way)[0])
+        assert after <= before, (n, cm, way, look, reach)
+        faster += before > after
+    assert faster > 300  # and it was a test
 
 
 def test_touching_is_near_and_unknown_is_not_free(slow):

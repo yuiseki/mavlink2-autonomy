@@ -83,3 +83,11 @@ def test_a_faint_one_is_enough_to_go_on_but_not_to_begin(eye):
 
 def test_other_things_do_not_count(eye):
     assert eye.see(0, Thing("car", 0.9, (200, 100, 260, 160))) is None
+
+
+def test_cut_off_is_what_the_model_saw_not_what_was_smoothed(eye):
+    """A reviewer found it: the smoothed box was still inside the picture, and half a person looked like one far away."""
+    eye.see(0, person(240, y=200))
+    assert eye.see(0.07, person(240, y=205))[2]
+    x, _, size = eye.see(0.14, person(240, height=80, y=230))  # its feet are at the edge
+    assert eye.one.box[3] * 480 < 266 and size is None

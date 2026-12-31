@@ -79,3 +79,45 @@ def test_asked_for_and_then_the_pilot_lands(slow):
     with pytest.raises(Ended, match="something else"):
         slow.take()
     assert len(slow.sent) == 1  # nothing after that
+
+
+def told(slow, cm, age=0.0, **change):
+    """OBSTACLE_DISTANCE with `cm` by direction, free elsewhere."""
+    distances = [1201] * 72
+    for a, d in cm.items():
+        distances[a // 5] = d
+    slow.lookout = False
+    slow.around = m.MAVLink_obstacle_distance_message(0, 4, distances, 5, 0, 1200, 0, 0, m.MAV_FRAME_BODY_FRD)
+    for k, v in change.items():
+        setattr(slow.around, k, v)
+    slow.at["OBSTACLE_DISTANCE"] = time.monotonic() - age
+    return slow
+
+
+@pytest.mark.parametrize("way, a", [((1, 0), 0), ((0, 1), 90), ((-1, 0), 180), ((0, -1), 270), ((1, -1), 315)])
+def test_only_what_is_in_the_way_counts(slow, way, a):
+    assert "2.9 m" in told(slow, {(a + 25) % 360: 290}).in_the_way(*way)
+    assert told(slow, {(a + 60) % 360: 100, (a + 180) % 360: 100}).in_the_way(*way) is None
+    assert told(slow, {a: 300}).in_the_way(*way) is None
+    assert told(slow, {a: 100}).in_the_way(0, 0) is None
+
+
+def test_touching_is_near_and_unknown_is_not_free(slow):
+    assert "0.0 m" in told(slow, {0: 0}).in_the_way(1, 0)
+    assert "do not see" in told(slow, {10: 0xFFFF}).in_the_way(1, 0)
+    assert "1.0 m" in told(slow, {10: 0xFFFF, 0: 100}).in_the_way(1, 0)
+    assert "do not see" in told(slow, {}, age=1.5).in_the_way(1, 0)
+    assert "do not see" in told(slow, {}, frame=m.MAV_FRAME_GLOBAL).in_the_way(1, 0)
+    assert "do not see" in told(slow, {}, increment=1).in_the_way(-1, 0)  # they end at 71 degrees
+    slow.lookout = True
+    assert slow.in_the_way(-1, 0) is None
+
+
+def test_who_never_told_a_distance_is_not_held_back(slow):
+    slow.around = None
+    assert slow.in_the_way(1, 0) is None
+
+
+def test_a_sensor_turned_on_its_mount(slow):
+    assert "1.0 m" in told(slow, {0: 100}, angle_offset=90.0).in_the_way(0, 1)
+    assert told(slow, {0: 100}, angle_offset=90.0).in_the_way(1, 0) is None

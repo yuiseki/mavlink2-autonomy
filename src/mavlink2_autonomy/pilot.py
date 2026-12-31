@@ -30,7 +30,7 @@ class Mind:
 def steer(vehicle, live, mind: Mind, seconds: float, say=print, hz=15):
     """Follows until the time is up, the sign, the loss of the person, or somebody takes over. Always ends with the aircraft hovering
     and the sticks given back. Returns why it ended."""
-    running = [True]
+    running, blocked = [True], None
     failed = []
 
     def look():
@@ -61,6 +61,9 @@ def steer(vehicle, live, mind: Mind, seconds: float, say=print, hz=15):
             if now >= end:
                 raise Ended("the time is up")
             vehicle.velocity(*mind.velocity(now))
+            if vehicle.blocked != blocked and vehicle.blocked and (blocked is None or blocked[:9] != vehicle.blocked[:9]):
+                say(f"Stays where it is: {vehicle.blocked}.")
+            blocked = vehicle.blocked
             time.sleep(1 / hz)
     except Ended as e:
         return str(e)

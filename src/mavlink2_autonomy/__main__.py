@@ -64,13 +64,15 @@ def watch(a):
 
 def follow(a):
     detector = load(a.model)
-    vehicle, live = Vehicle(a.connect, simulator=a.simulator), Live(a.video_port)
+    vehicle, live = Vehicle(a.connect, simulator=a.simulator, lookout=a.lookout), Live(a.video_port)
     try:
         if not (got := live.next(0, 10)):
             sys.exit("Not started: no picture.")
         detector.find(got[1])  # the first time takes longer
         if why := vehicle.not_ready():
             sys.exit(f"Not started: {why}.")
+        if vehicle.around is None:
+            print("It tells no distances to obstacles. Nothing but you will stop it before one.")
         if input("The aircraft will move by itself. Is the remote controller in somebody's hands, and nobody near? Type follow: ").strip() != "follow":
             sys.exit("Not started.")
         print("Ended:", steer(vehicle, live, Mind(detector, a.size), a.seconds))
@@ -99,6 +101,7 @@ def main():
         if name == "follow":
             q.add_argument("--connect", default="udpin:127.0.0.1:14550", help="as pymavlink writes it")
             q.add_argument("--simulator", action="store_true", help="nothing real is at the other end: steers PX4 and ArduPilot too")
+            q.add_argument("--lookout", action="store_true", help="moves also where the aircraft's sensors are off, because a person looks out. What they see still stops it")
             q.add_argument("--seconds", type=float, default=30, help="at most (30)")
     a = p.parse_args()
     a.does(a)

@@ -41,10 +41,12 @@ Nothing here knows DJI's SDK.
 - **Turns to them**, and with `--size` keeps the distance.
 - **Stops when they hold a hand up high, or both arms out wide**, for half a second. There is no other sign, because a sign misread must never do more than stop. In 75 minutes of film of a real flying day, it read the one time a person waved both arms at the aircraft, about 1.7 s after they began and in spite of a stuttering network, and nothing else: not touching the hair or a hat, not holding a remote controller (1,250 sightings of people). A single raised hand was not in that film.
 
+- **Moves towards nothing nearer than 3 m**, when the vehicle tells distances (`OBSTACLE_DISTANCE`). It looks 30 degrees to both sides of where it goes. It goes on turning to the person, who counts as an obstacle too. Up and down are not looked at. Where the sensors do not work it does not move either, unless `--lookout` says that a person looks out instead. Tried with the bridge's made-up aircraft only: **what a real Mini 4 Pro tells in flight is not known yet.** A vehicle that tells no distances is not held back, and the program says so before it starts.
+
 ## What it does not do
 
 - **It never takes off and never lands.** A person does, with the remote controller. It steers an aircraft that hovers already.
-- **It does not avoid obstacles.** Fly it where there are none.
+- **It does not fly around obstacles.** It only does not move towards them, see above. Trees with thin branches, wires and glass are hard to see for any such sensor. Fly it where there are none.
 - It does not search. When the person is gone, it ends.
 - **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
 - It holds no position. Standing still means a velocity of zero, and PX4's small simulator, whose estimates are off, really went 4 m in 11 s with that. ArduPilot's moved 2 cm.

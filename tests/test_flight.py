@@ -70,6 +70,41 @@ def test_goes_nearer_when_the_person_is_small(sky):
     assert 0.3 < sky.aircraft.north < 1.5
 
 
+def wall(at_m, **sees):
+    """`at_m` ahead, 40 degrees wide."""
+    around = [60000] * 360
+    for a in range(-20, 21):
+        around[a % 360] = round(at_m * 1000)
+    return {"Obstacles": {"interval": 1, "around": around, "age": 0}, "Avoidance": {**dict.fromkeys(("seesAhead", "seesRight", "seesBehind", "seesLeft"), True), **sees}}
+
+
+def test_something_near_keeps_it_where_it_is(sky):
+    said = []
+    sky.change = wall(2.5)
+    time.sleep(0.5)
+    eyes = Eyes(0.55)
+    assert steer(sky.vehicle, eyes, Mind(eyes, size=0.4), 2.5, say=said.append) == "the time is up"
+    assert (sky.aircraft.north, sky.aircraft.east) == (0, 0)
+    assert sky.aircraft.yaw > 1  # it may still look at the person
+    assert [x for x in said if "2.5 m" in x] and len(said) == 2  # said once
+    assert hovers(sky)
+
+
+def test_it_stops_when_something_comes_near(sky):
+    later(2.0, lambda: setattr(sky, "change", wall(2.0)))
+    fly(sky, Eyes(0.5), 4, size=0.4)
+    north = sky.aircraft.north
+    assert 0.1 < north < 1.0  # 0.5 m/s for 4 s would be 2 m
+
+
+@pytest.mark.parametrize("lookout", [False, True])
+def test_where_the_sensors_are_off_it_goes_only_with_somebody_looking_out(sky, lookout):
+    sky.vehicle.lookout, sky.change = lookout, wall(60, seesAhead=False)
+    time.sleep(0.5)
+    fly(sky, Eyes(0.5), 2.5, size=0.4)
+    assert (sky.aircraft.north > 0.3) == lookout
+
+
 def test_a_hand_held_up_ends_it(sky):
     eyes = Eyes(0.7)
     later(1.5, lambda: setattr(eyes, "joints", UP))
@@ -84,6 +119,21 @@ def test_whoever_holds_the_remote_wins_for_good_and_we_know_it_soon(sky):
     assert "took over" in fly(sky, Eyes(0.7), 10)
     assert at[1] - at[0] < 0.4
     assert hovers(sky)
+
+
+def test_the_mode_is_asked_for_often_though_all_is_known_at_once(monkeypatch):
+    """Known at once means that everything came with the first heartbeat, once. Without asking, a takeover shows a second late."""
+    monkeypatch.setattr(Vehicle, "silent", None)
+    sky = Sky()
+    try:
+        times = set()
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            times.add(sky.vehicle.at.get("mode"))
+            time.sleep(0.005)
+        assert len(times) > 8
+    finally:
+        sky.close()
 
 
 def test_a_landing_by_the_remote_is_left_alone(sky):

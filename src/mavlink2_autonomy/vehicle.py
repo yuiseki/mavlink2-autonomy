@@ -17,6 +17,7 @@ VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMAS
                  | m.POSITION_TARGET_TYPEMASK_AX_IGNORE | m.POSITION_TARGET_TYPEMASK_AY_IGNORE | m.POSITION_TARGET_TYPEMASK_AZ_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_YAW_IGNORE)
 OLD_S, MODE_OLD_S = 1.0, 1.7  # what is older than this is not known
+KEEP_M, CORRIDOR = 3.0, 30.0  # moves no nearer than this to anything within so many degrees of where it goes. Stopping from MAX_SPEED needs less
 MAX_SPEED, MAX_TURN = 1.0, 30.0  # m/s and degrees/s, whatever a policy asks for. The phone has limits of its own
 
 
@@ -50,13 +51,15 @@ class Ended(Exception):
 
 
 class Vehicle:
-    def __init__(self, connect="udpin:127.0.0.1:14550", wait_s=10.0, simulator=False):
-        """simulator: the caller knows that nothing real is at the other end."""
+    def __init__(self, connect="udpin:127.0.0.1:14550", wait_s=10.0, simulator=False, lookout=False):
+        """simulator: the caller knows that nothing real is at the other end. lookout: where the vehicle's sensors see nothing
+        because they are off, a person looks instead. What they do see stops it all the same."""
+        self.lookout, self.around, self.blocked = lookout, None, None
         self.link = mavutil.mavlink_connection(connect, source_system=245, source_component=m.MAV_COMP_ID_ONBOARD_COMPUTER, dialect="development")
         self.lock = threading.Lock()  # one writer at a time
         self.simulator, self.system, self.component, self.autopilot, self.type = simulator, None, None, None, None
         self.mode = self.landed = self.height = self.battery = None
-        self.at = {}  # message -> when it came
+        self.at, self.modes = {}, 0  # message -> when it came; how often the mode was told since it was asked for
         self.acks, self.texts, self.running = {}, [], True
         self.steering, self.before = False, None
         self.first = threading.Event()
@@ -66,8 +69,10 @@ class Vehicle:
             self.close()
             raise TimeoutError(f"no vehicle at {connect}")
         self.kind = KINDS.get(self.autopilot) if self.type in COPTERS else None
-        end = time.monotonic() + 5
-        while time.monotonic() < end and self.silent:  # a request can get lost
+        for n in range(10):  # a request can get lost
+            if n and not self.silent and (self.modes >= 3 or n > 2):
+                break
+            self.modes = 0
             # Not every one has CURRENT_MODE, and not every one lets its heartbeat be changed.
             for message, hz in (m.MAVLINK_MSG_ID_CURRENT_MODE, 10), (m.MAVLINK_MSG_ID_HEARTBEAT, 10), (m.MAVLINK_MSG_ID_EXTENDED_SYS_STATE, 5):
                 self._send(m.MAV_CMD_SET_MESSAGE_INTERVAL, message, 1e6 / hz)
@@ -101,9 +106,11 @@ class Vehicle:
                 continue
             if kind in ("HEARTBEAT", "CURRENT_MODE") and q.get_srcComponent() == self.component:
                 self.mode = q.custom_mode
-                self.at["mode"] = time.monotonic()
+                self.at["mode"], self.modes = time.monotonic(), self.modes + 1
             elif kind == "EXTENDED_SYS_STATE":
                 self.landed = q.landed_state
+            elif kind == "OBSTACLE_DISTANCE":
+                self.around = q
             elif kind == "GLOBAL_POSITION_INT":
                 self.height = q.relative_alt / 1000
             elif kind == "BATTERY_STATUS":
@@ -145,10 +152,32 @@ class Vehicle:
             time.sleep(0.02)
         return None
 
+    def in_the_way(self, forward, right) -> str | None:
+        """Why it may not move that way, or None. A vehicle that never told a distance has no such sensors, as far as we know."""
+        q = self.around
+        if q is None or not (forward or right):
+            return None
+        there, known = math.degrees(math.atan2(right, forward)), q.frame == m.MAV_FRAME_BODY_FRD
+        if time.monotonic() - self.at["OBSTACLE_DISTANCE"] > OLD_S:
+            known = False
+        step = q.increment_f or q.increment
+        way = [d for i, d in enumerate(q.distances) if abs((q.angle_offset + i * step - there + 180) % 360 - 180) <= CORRIDOR + abs(step) / 2] if known and step else []
+        near = min((d for d in way if d <= q.max_distance), default=math.inf) / 100
+        if near < KEEP_M:
+            return f"something is {near:.1f} m away"
+        if (not way or 0xFFFF in way) and not self.lookout:
+            return "its sensors do not see that way"
+        return None
+
     def velocity(self, forward, right, up, turn):
-        """m/s and degrees/s, seen from the aircraft. Send them often: when they stop, each kind does something else."""
+        """m/s and degrees/s, seen from the aircraft. Send them often: when they stop, each kind does something else.
+
+        Towards something near, or where nobody can tell, it only turns. `blocked` says so."""
         if not all(map(math.isfinite, (forward, right, up, turn))):
             forward = right = up = turn = 0.0
+        self.blocked = self.in_the_way(forward, right)
+        if self.blocked:
+            forward = right = 0.0
         speed = math.sqrt(forward ** 2 + right ** 2 + up ** 2)
         k = min(1.0, MAX_SPEED / speed) if speed else 1.0
         turn = max(-MAX_TURN, min(MAX_TURN, turn))

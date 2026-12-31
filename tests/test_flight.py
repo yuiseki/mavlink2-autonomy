@@ -30,7 +30,7 @@ class Sky:
     def _feed(self):
         while self.station.running:
             if self.feeding:
-                self.station.update(read({**self.aircraft.telemetry(0), **self.change}, time.monotonic_ns()))
+                self.station.update(read({**self.aircraft.telemetry(0), **(self.change() if callable(self.change) else self.change)}, time.monotonic_ns()))
             time.sleep(1 / 18)
 
     def close(self):
@@ -80,21 +80,28 @@ def wall(at_m, **sees):
 
 def test_something_near_keeps_it_where_it_is(sky):
     said = []
-    sky.change = wall(2.5)
+    sky.change = wall(1.9)
     time.sleep(0.5)
     eyes = Eyes(0.55)
     assert steer(sky.vehicle, eyes, Mind(eyes, size=0.4), 2.5, say=said.append) == "the time is up"
     assert (sky.aircraft.north, sky.aircraft.east) == (0, 0)
     assert sky.aircraft.yaw > 1  # it may still look at the person
-    assert [x for x in said if "2.5 m" in x] and len(said) == 2  # said once
+    assert [x for x in said if "1.9 m" in x] and len(said) == 2  # said once
     assert hovers(sky)
 
 
-def test_it_stops_when_something_comes_near(sky):
-    later(2.0, lambda: setattr(sky, "change", wall(2.0)))
-    fly(sky, Eyes(0.5), 4, size=0.4)
-    north = sky.aircraft.north
-    assert 0.1 < north < 1.0  # 0.5 m/s for 4 s would be 2 m
+def test_it_comes_to_rest_two_metres_before_a_wall(sky):
+    """The wall stands still, so the aircraft sees it come nearer."""
+    sky.change = lambda: wall(3.2 - sky.aircraft.north)
+    fly(sky, Eyes(0.5), 7, size=0.6)  # 0.5 m/s for 7 s would be 3.5 m
+    assert 0.8 < sky.aircraft.north < 1.25
+
+
+def test_without_knowing_the_tilt_of_the_camera_it_goes_no_nearer(sky):
+    sky.change = {"GimbalAttitude": None}
+    time.sleep(1.2)
+    fly(sky, Eyes(0.5), 2.5, size=0.4)
+    assert sky.aircraft.north == 0
 
 
 @pytest.mark.parametrize("lookout", [False, True])

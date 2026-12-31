@@ -39,14 +39,16 @@ Nothing here knows DJI's SDK.
 
 - **Keeps to one person.** Not the nearest or the biggest of each picture: when two could be the one, it stops.
 - **Turns to them**, and with `--size` keeps the distance.
-- **Stops when they hold a hand up high, or both arms out wide**, for half a second. There is no other sign, because a sign misread must never do more than stop. In 75 minutes of film of a real flying day, it read the one time a person waved both arms at the aircraft, about 1.7 s after they began and in spite of a stuttering network, and nothing else: not touching the hair or a hat, not holding a remote controller (1,250 sightings of people). A single raised hand was not in that film.
+- **Stops when they hold a hand up high, or both arms out wide**, for half a second. There is no other sign, because a sign misread must never do more than stop. In 75 minutes of film of a real flying day, it read the one time a person waved both arms at the aircraft, about 1.7 s after they began and in spite of a stuttering network, and nothing else: not touching the hair or a hat, not holding a remote controller (1,250 sightings of people). A single raised hand was not in that film. The rule for both arms was made after seeing it, so another day has still to show how good it is.
 
-- **Moves towards nothing nearer than 3 m**, when the vehicle tells distances (`OBSTACLE_DISTANCE`). It looks 30 degrees to both sides of where it goes. It goes on turning to the person, who counts as an obstacle too. Up and down are not looked at. Where the sensors do not work it does not move either, unless `--lookout` says that a person looks out instead. Tried with the bridge's made-up aircraft only: **what a real Mini 4 Pro tells in flight is not known yet.** A vehicle that tells no distances is not held back, and the program says so before it starts.
+- **Comes to rest 2 m before anything in its way**, and slows down before that, when the vehicle tells distances (`OBSTACLE_DISTANCE`). In its way is what is within 45 degrees of where it goes, or less than 1 m beside it. It goes on turning to the person, who counts as an obstacle too. Up and down are not looked at. Where the sensors do not work it does not move either, unless `--lookout` says that a person looks out instead. Tried with the bridge's made-up aircraft only: **what a real Mini 4 Pro tells in flight is not known yet.** A vehicle that tells no distances is not held back, and the program says so before it starts.
+- **Goes no nearer to somebody it sees from more than 40 degrees above.** From there, nearer looks smaller.
 
 ## What it does not do
 
 - **It never takes off and never lands.** A person does, with the remote controller. It steers an aircraft that hovers already.
 - **It does not fly around obstacles.** It only does not move towards them, see above. Trees with thin branches, wires and glass are hard to see for any such sensor. Fly it where there are none.
+- **It does not know who crouches from who is far away**, nor a child from an adult. With `--size` it would go nearer to them. Keep the person standing.
 - It does not search. When the person is gone, it ends.
 - **It does not limit height or distance**, only speed. The app of dji-mini4pro-mavlink2 does.
 - It holds no position. Standing still means a velocity of zero, and PX4's small simulator, whose estimates are off, really went 4 m in 11 s with that. ArduPilot's moved 2 cm.
@@ -81,7 +83,11 @@ mavlink2-autonomy watch --model MODEL.onnx                            # the live
 mavlink2-autonomy follow --model MODEL.onnx --seconds 30              # steers. Asks before it does
 ```
 
-(with `uv run` before each). `watch` and `follow` need the bridge running with `--video`, `follow` also with `--commands`. The bridge talks to one program: QGroundControl cannot listen on the same ports at the same time.
+(with `uv run` before each).
+
+`--size` is about 1.25 divided by the distance in metres, for somebody 1.7 m tall: 0.25 for 5 m, 0.4 for 3 m. More than 0.6 is never reached.
+
+`watch` and `follow` need the bridge running with `--video`, `follow` also with `--commands`. The bridge talks to one program: QGroundControl cannot listen on the same ports at the same time.
 
 ## Trying it with PX4 and ArduPilot
 
@@ -99,5 +105,7 @@ PX4's ports are fixed (14540, 14550), so close QGroundControl first. GitHub runs
 ## Before it moves a real aircraft
 
 The aircraft's own simulator first (see the bridge's HOWTO). Then an open place without other people, and somebody with the remote controller in their hands who watches the aircraft, not the screen. The laws of the place apply.
+
+How a review against proved mathematics changed it, and what it rests on: [docs/SELF_REVIEW.md](docs/SELF_REVIEW.md).
 
 MIT. An independent project, not made, approved or supported by DJI.

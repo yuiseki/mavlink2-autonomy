@@ -17,7 +17,12 @@ VELOCITY_ONLY = (m.POSITION_TARGET_TYPEMASK_X_IGNORE | m.POSITION_TARGET_TYPEMAS
                  | m.POSITION_TARGET_TYPEMASK_AX_IGNORE | m.POSITION_TARGET_TYPEMASK_AY_IGNORE | m.POSITION_TARGET_TYPEMASK_AZ_IGNORE
                  | m.POSITION_TARGET_TYPEMASK_YAW_IGNORE)
 OLD_S, MODE_OLD_S = 1.0, 1.7  # what is older than this is not known
-KEEP_M, CORRIDOR = 3.0, 30.0  # moves no nearer than this to anything within so many degrees of where it goes. Stopping from MAX_SPEED needs less
+STOP_M = 2.0  # comes to rest no nearer than this to anything in its way
+# From something being there to the aircraft beginning to brake: AROUND_OLD_S, 0.45 s for DJI, the phone, the bridge and this program (a guess),
+# and 0.25 s that a real Mini 4 Pro took on 2026-12-30. It then braked with 1 m/s^2 or more: from 0.4 to 0.5 m/s it went 0.16 to 0.24 m farther.
+AROUND_OLD_S, REACT_S, BRAKE = 0.5, 1.2, 1.0
+CORRIDOR, BESIDE_M = 45.0, 1.0  # in its way: within so many degrees of where it goes, 15 of them for MAX_TURN in AROUND_OLD_S; or so near beside it
+STUCK_M = 0.5  # after so much way a distance to something must have changed
 MAX_SPEED, MAX_TURN = 1.0, 30.0  # m/s and degrees/s, whatever a policy asks for. The phone has limits of its own
 
 
@@ -55,6 +60,8 @@ class Vehicle:
         """simulator: the caller knows that nothing real is at the other end. lookout: where the vehicle's sensors see nothing
         because they are off, a person looks instead. What they do see stops it all the same."""
         self.lookout, self.around, self.blocked = lookout, None, None
+        self.went, self.sent_at = 0.0, -math.inf  # m asked for since the distances changed
+        self.tilt = None  # of the camera, degrees above the horizon
         self.link = mavutil.mavlink_connection(connect, source_system=245, source_component=m.MAV_COMP_ID_ONBOARD_COMPUTER, dialect="development")
         self.lock = threading.Lock()  # one writer at a time
         self.simulator, self.system, self.component, self.autopilot, self.type = simulator, None, None, None, None
@@ -110,7 +117,12 @@ class Vehicle:
             elif kind == "EXTENDED_SYS_STATE":
                 self.landed = q.landed_state
             elif kind == "OBSTACLE_DISTANCE":
+                if self.around is None or list(q.distances) != list(self.around.distances):
+                    self.went = 0.0
                 self.around = q
+            elif kind == "GIMBAL_DEVICE_ATTITUDE_STATUS":
+                w, x, y, z = q.q
+                self.tilt = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (w * y - z * x)))))
             elif kind == "GLOBAL_POSITION_INT":
                 self.height = q.relative_alt / 1000
             elif kind == "BATTERY_STATUS":
@@ -130,6 +142,13 @@ class Vehicle:
         late = [f"{k} {now - self.at[k]:.1f} s ago" if k in self.at else f"no {k}" for k, limit in (("mode", MODE_OLD_S), ("EXTENDED_SYS_STATE", OLD_S))
                 if now - self.at.get(k, -math.inf) > limit]
         return ", ".join(late) or None
+
+    @property
+    def camera_tilt(self) -> float | None:
+        """Degrees above the horizon, None when it is not known. PX4 and ArduPilot have no camera in the simulators here: level."""
+        if self.kind is BRIDGE:
+            return self.tilt if time.monotonic() - self.at.get("GIMBAL_DEVICE_ATTITUDE_STATUS", -math.inf) <= OLD_S else None
+        return 0.0
 
     @property
     def last_words(self) -> str:
@@ -152,38 +171,57 @@ class Vehicle:
             time.sleep(0.02)
         return None
 
-    def in_the_way(self, forward, right) -> str | None:
-        """Why it may not move that way, or None. A vehicle that never told a distance has no such sensors, as far as we know."""
+    def room(self, forward, right) -> tuple[float, str | None]:
+        """How fast it may go that way, and why not faster. A vehicle that never told a distance has no such sensors, as far as we know.
+
+        In the way is what is nearly ahead, and what it would brush against. The speed is the greatest at which it still comes to
+        rest STOP_M before it: v REACT_S + v^2 / (2 BRAKE) = d - STOP_M (kick_limit_iff in LeanControlTheory).
+        """
         q = self.around
         if q is None or not (forward or right):
-            return None
-        there, known = math.degrees(math.atan2(right, forward)), q.frame == m.MAV_FRAME_BODY_FRD
-        if time.monotonic() - self.at["OBSTACLE_DISTANCE"] > OLD_S:
-            known = False
-        step = q.increment_f or q.increment
-        way = [d for i, d in enumerate(q.distances) if abs((q.angle_offset + i * step - there + 180) % 360 - 180) <= CORRIDOR + abs(step) / 2] if known and step else []
-        near = min((d for d in way if d <= q.max_distance), default=math.inf) / 100
-        if near < KEEP_M:
-            return f"something is {near:.1f} m away"
-        if (not way or 0xFFFF in way) and not self.lookout:
-            return "its sensors do not see that way"
-        return None
+            return math.inf, None
+        there, step = math.degrees(math.atan2(right, forward)), q.increment_f or q.increment
+        fresh = time.monotonic() - self.at["OBSTACLE_DISTANCE"] <= AROUND_OLD_S
+        near, blind = math.inf, not (fresh and step and q.frame == m.MAV_FRAME_BODY_FRD)
+        if not blind:
+            ahead = 0
+            for i, d in enumerate(q.distances):
+                off = max(0.0, abs((q.angle_offset + i * step - there + 180) % 360 - 180) - abs(step) / 2)
+                if off <= CORRIDOR:
+                    ahead += 1
+                    blind |= d == 0xFFFF
+                if d <= q.max_distance and (off <= CORRIDOR or off < 90 and d / 100 * math.sin(math.radians(off)) <= BESIDE_M):
+                    near = min(near, d / 100)
+            blind |= ahead * abs(step) < 2 * CORRIDOR
+        if near < STOP_M:
+            return 0.0, f"something is {near:.1f} m away"
+        if near < math.inf and self.went > STUCK_M:
+            return 0.0, "the distances stay the same though it moves"
+        if blind and not self.lookout:
+            return 0.0, "its sensors do not see that way"
+        if near == math.inf:
+            return math.inf, None
+        return BRAKE * (math.sqrt(REACT_S ** 2 + 2 * (near - STOP_M) / BRAKE) - REACT_S), f"something is {near:.1f} m away"
 
     def velocity(self, forward, right, up, turn):
         """m/s and degrees/s, seen from the aircraft. Send them often: when they stop, each kind does something else.
 
-        Towards something near, or where nobody can tell, it only turns. `blocked` says so."""
+        Slower towards something near. Up close, or where nobody can tell, it only turns, and `blocked` says why."""
         if not all(map(math.isfinite, (forward, right, up, turn))):
             forward = right = up = turn = 0.0
-        self.blocked = self.in_the_way(forward, right)
-        if self.blocked:
-            forward = right = 0.0
         speed = math.sqrt(forward ** 2 + right ** 2 + up ** 2)
         k = min(1.0, MAX_SPEED / speed) if speed else 1.0
         turn = max(-MAX_TURN, min(MAX_TURN, turn))
+        level = math.hypot(forward, right) * k
+        limit, why = self.room(forward, right)
+        self.blocked = why if limit == 0 else None
+        slower = min(1.0, limit / level) if level else 1.0
+        now = time.monotonic()
+        self.went += level * slower * min(now - self.sent_at, 0.4)
+        self.sent_at = now
         with self.lock:
             self.link.mav.set_position_target_local_ned_send(0, self.system, self.component, m.MAV_FRAME_BODY_NED, VELOCITY_ONLY,
-                                                             0, 0, 0, forward * k, right * k, -up * k, 0, 0, 0, 0, math.radians(turn))
+                                                             0, 0, 0, forward * k * slower, right * k * slower, -up * k, 0, 0, 0, 0, math.radians(turn))
 
     def not_ready(self) -> str | None:
         """Why it may not be steered now."""

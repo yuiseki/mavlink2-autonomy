@@ -1,9 +1,10 @@
 """What the made-up aircraft of the bridge cannot show: vehicles that tell their mode seldom."""
+import math
 import time
 
 import pytest
 
-from mavlink2_autonomy.vehicle import KINDS, Ended, Vehicle, m, px4
+from mavlink2_autonomy.vehicle import BRAKE, KINDS, REACT_S, STOP_M, Ended, Vehicle, m, px4
 
 HOLD, OFFBOARD, LAND = px4(4, 3), px4(6), px4(4, 6)
 
@@ -86,7 +87,7 @@ def told(slow, cm, age=0.0, **change):
     distances = [1201] * 72
     for a, d in cm.items():
         distances[a // 5] = d
-    slow.lookout = False
+    slow.lookout, slow.went = False, 0.0
     slow.around = m.MAVLink_obstacle_distance_message(0, 4, distances, 5, 0, 1200, 0, 0, m.MAV_FRAME_BODY_FRD)
     for k, v in change.items():
         setattr(slow.around, k, v)
@@ -96,28 +97,53 @@ def told(slow, cm, age=0.0, **change):
 
 @pytest.mark.parametrize("way, a", [((1, 0), 0), ((0, 1), 90), ((-1, 0), 180), ((0, -1), 270), ((1, -1), 315)])
 def test_only_what_is_in_the_way_counts(slow, way, a):
-    assert "2.9 m" in told(slow, {(a + 25) % 360: 290}).in_the_way(*way)
-    assert told(slow, {(a + 60) % 360: 100, (a + 180) % 360: 100}).in_the_way(*way) is None
-    assert told(slow, {a: 300}).in_the_way(*way) is None
-    assert told(slow, {a: 100}).in_the_way(0, 0) is None
+    limit, why = told(slow, {(a + 40) % 360: 190}).room(*way)
+    assert limit == 0 and "1.9 m" in why
+    assert told(slow, {(a + 60) % 360: 190, (a + 180) % 360: 30}).room(*way) == (math.inf, None)
+    assert told(slow, {a: 30}).room(0, 0) == (math.inf, None)
+
+
+@pytest.mark.parametrize("a", [50, 60, 75, 285, 300])
+def test_what_it_would_brush_against_counts_too(slow, a):
+    """0.6 m away at 50 degrees is 0.46 m beside the way: no wide angle, but no room either."""
+    assert told(slow, {a: 60}).room(1, 0)[0] == 0
+    assert told(slow, {a: 60}).room(-1, 0)[0] == math.inf  # and it may go away from it
+
+
+@pytest.mark.parametrize("d", [2.01, 2.2, 2.7, 3.0, 3.5, 5.0, 11.9])
+def test_it_can_always_still_stop(slow, d):
+    """LeanControlTheory, stop_safe_iff and kick_limit_iff: at the greatest speed allowed, it comes to rest STOP_M before it."""
+    v, _ = told(slow, {0: round(d * 100)}).room(1, 0)
+    assert v * REACT_S + v * v / (2 * BRAKE) == pytest.approx(d - STOP_M, abs=1e-6)
+    assert told(slow, {0: 199}).room(1, 0)[0] == 0
 
 
 def test_touching_is_near_and_unknown_is_not_free(slow):
-    assert "0.0 m" in told(slow, {0: 0}).in_the_way(1, 0)
-    assert "do not see" in told(slow, {10: 0xFFFF}).in_the_way(1, 0)
-    assert "1.0 m" in told(slow, {10: 0xFFFF, 0: 100}).in_the_way(1, 0)
-    assert "do not see" in told(slow, {}, age=1.5).in_the_way(1, 0)
-    assert "do not see" in told(slow, {}, frame=m.MAV_FRAME_GLOBAL).in_the_way(1, 0)
-    assert "do not see" in told(slow, {}, increment=1).in_the_way(-1, 0)  # they end at 71 degrees
+    assert "0.0 m" in told(slow, {0: 0}).room(1, 0)[1]
+    for case in (dict(cm={10: 0xFFFF}), dict(cm={}, age=0.7), dict(cm={}, frame=m.MAV_FRAME_GLOBAL)):
+        limit, why = told(slow, **case).room(1, 0)
+        assert limit == 0 and "do not see" in why
+    assert "1.0 m" in told(slow, {10: 0xFFFF, 0: 100}).room(1, 0)[1]
+    assert "do not see" in told(slow, {}, increment=1).room(-1, 0)[1]  # they end at 71 degrees
     slow.lookout = True
-    assert slow.in_the_way(-1, 0) is None
+    assert slow.room(-1, 0) == (math.inf, None)
+
+
+def test_a_distance_that_stays_the_same_while_it_moves_is_not_believed(slow):
+    """Nothing in the message tells a wall that stays from news that stopped (recoverable_iff_determines). Moving towards it does."""
+    told(slow, {0: 400}).went = 0.4
+    assert slow.room(1, 0)[0] > 0
+    slow.went = 0.6
+    assert slow.room(1, 0)[0] == 0
+    told(slow, {}).went = 50  # nothing in sight is the same all the way, and stays allowed
+    assert slow.room(1, 0)[0] == math.inf
 
 
 def test_who_never_told_a_distance_is_not_held_back(slow):
     slow.around = None
-    assert slow.in_the_way(1, 0) is None
+    assert slow.room(1, 0) == (math.inf, None)
 
 
 def test_a_sensor_turned_on_its_mount(slow):
-    assert "1.0 m" in told(slow, {0: 100}, angle_offset=90.0).in_the_way(0, 1)
-    assert told(slow, {0: 100}, angle_offset=90.0).in_the_way(1, 0) is None
+    assert "1.0 m" in told(slow, {0: 100}, angle_offset=90.0).room(0, 1)[1]
+    assert told(slow, {0: 190}, angle_offset=90.0).room(1, 0)[0] == math.inf

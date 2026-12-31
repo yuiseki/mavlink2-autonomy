@@ -60,6 +60,7 @@ def steer(vehicle, live, mind: Mind, seconds: float, say=print, hz=15):
                 raise Ended("the person is gone")
             if now >= end:
                 raise Ended("the time is up")
+            mind.follow.tilt = vehicle.camera_tilt
             vehicle.velocity(*mind.velocity(now))
             if vehicle.blocked != blocked and vehicle.blocked and (blocked is None or blocked[:9] != vehicle.blocked[:9]):
                 say(f"Stays where it is: {vehicle.blocked}.")
